@@ -1,5 +1,5 @@
 /* © 2026 SampsonSystem's LLC. All Rights Reserved. Proprietary & Confidential Software. */
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -35,7 +35,13 @@ import {
   createInitialPhysicsState,
   stepDronePhysics,
   type DronePhysicsState,
+  type StepPhysicsCallbacks,
 } from './physics';
+import {
+  installWindowPerfController,
+  perfProfiler,
+} from './perfProfiler';
+import { runPhysicsStressBenchmark } from './physicsBenchmark';
 import { fpvAudio } from './audio';
 import { sampleTrackTerrainHeight } from '../data/tracks';
 import { createGamepadPollOut, pollGamepadInto } from './gamepad';
@@ -113,6 +119,7 @@ export interface FpvViewportProps {
   maxDpr?: number;
   goggleMode: GoggleFeedMode;
   racingLineEnabled: boolean;
+  showPidLatencyHud?: boolean;
   propwashDamping: number;
   activeGhost: GhostRecording | null;
   multiplayer?: MultiplayerViewportConfig | null;
@@ -125,6 +132,10 @@ export interface FpvViewportProps {
     bestLapMs: number;
     lapTimesMs: number[];
     cleanGates: number;
+    cleanLapsCompleted: number;
+    bestCleanLapStreakInRun: number;
+    endedCleanStreak: number;
+    hadImpactInRun: boolean;
     maxSpeedKmh: number;
     flightDurationSec: number;
     distanceKm: number;
@@ -159,6 +170,9 @@ const _tipLeft = new THREE.Vector3();
 const _tipRight = new THREE.Vector3();
 const _ghostPos = new THREE.Vector3();
 const _ghostQuat = new THREE.Quaternion();
+const _fireQuat = new THREE.Quaternion();
+const _scratchSticks: StickInputs = { throttle: 0, yaw: 0, pitch: 0, roll: 0 };
+const EMPTY_REMOTE_POSES = new Map<string, MultiplayerPose>();
 
 interface ParticleBurstItem {
   active: boolean;
@@ -186,6 +200,7 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
   maxDpr = 2,
   goggleMode,
   racingLineEnabled,
+  showPidLatencyHud = true,
   propwashDamping,
   activeGhost = null,
   multiplayer = null,
@@ -202,6 +217,7 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
   onGamepadStatus,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const [contextLost, setContextLost] = useState(false);
 
   const propsRef = useRef({
     screenMode,
@@ -340,6 +356,7 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
     const dh = s.droneHandle;
     dh.materials.frame.color.set(customization.frameColor ?? '#27272a');
     dh.setFrameFinish(customization.frameFinish ?? 'matte');
+    dh.setCanopySkin(customization.canopySkinId ?? 'factory-satin');
     dh.materials.canopy.color.set(customization.canopyColor);
     dh.materials.accent.color.set(customization.armAccentColor);
     dh.materials.prop.color.set(customization.propColor);
@@ -403,6 +420,10 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
       s.bloomPass.enabled = !isPerf;
       s.bloomPass.strength = graphicsQuality === 'ultra' ? 0.62 : 0.42;
       s.bloomPass.radius = graphicsQuality === 'ultra' ? 0.48 : 0.34;
+      s.bloomPass.resolution.set(
+        Math.max(1, Math.floor(w * 0.5)),
+        Math.max(1, Math.floor(h * 0.5))
+      );
     }
 
     s.renderer.toneMappingExposure =
@@ -426,6 +447,10 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
     if (!s) return;
     s.resetCurrentRace();
   }, [raceRunId]);
+
+  useEffect(() => {
+    perfProfiler.setHudMonitoring(Boolean(showPidLatencyHud));
+  }, [showPidLatencyHud]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -517,11 +542,17 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
     const hemiLight = new THREE.HemisphereLight(atmo.hemiSky, atmo.hemiGround, 0.78);
     scene.add(hemiLight);
 
+    const isMobileOrTablet =
+      typeof window !== 'undefined' &&
+      (Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
+        Math.min(initW, initH) <= 900);
+
     const sunLight = new THREE.DirectionalLight(atmo.sunColor, 2.05);
     sunLight.position.set(85, 140, 65);
     sunLight.castShadow = !initPerf;
-    sunLight.shadow.mapSize.width = 2048;
-    sunLight.shadow.mapSize.height = 2048;
+    const shadowSize = isMobileOrTablet || initQuality !== 'ultra' ? 1024 : 2048;
+    sunLight.shadow.mapSize.width = shadowSize;
+    sunLight.shadow.mapSize.height = shadowSize;
     const d = 140;
     sunLight.shadow.camera.left = -d;
     sunLight.shadow.camera.right = d;
@@ -746,9 +777,10 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
         _axisX,
         THREE.MathUtils.degToRad(propsRef.current.customization.cameraTiltDeg)
       );
+      _fireQuat.copy(phys.quaternion).multiply(_tiltQuat);
       _forward
         .set(0, 0, -1)
-        .applyQuaternion(phys.quaternion.clone().multiply(_tiltQuat))
+        .applyQuaternion(_fireQuat)
         .normalize();
       mp.onFireLaser(
         [phys.position.x, phys.position.y + 0.05, phys.position.z],
@@ -802,6 +834,11 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
 
     const onContextLost = (ev: Event) => {
       ev.preventDefault();
+      setContextLost(true);
+    };
+    const onContextRestored = () => {
+      setContextLost(false);
+      handleResize();
     };
     const onCanvasContextMenu = (ev: MouseEvent) => {
       ev.preventDefault();
@@ -844,6 +881,7 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
       );
     };
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
     renderer.domElement.addEventListener('contextmenu', onCanvasContextMenu);
     renderer.domElement.addEventListener('pointerdown', onCanvasPointerDown);
     renderer.domElement.addEventListener('wheel', onCanvasWheel, { passive: false });
@@ -858,6 +896,10 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
       composer?.setSize(w, h);
+      bloomPass?.resolution.set(
+        Math.max(1, Math.floor(w * 0.5)),
+        Math.max(1, Math.floor(h * 0.5))
+      );
     };
     window.addEventListener('resize', handleResize);
     window.addEventListener('orientationchange', handleResize);
@@ -869,6 +911,12 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
         : null;
     resizeObserver?.observe(container);
 
+    installWindowPerfController(() => {
+      const res = runPhysicsStressBenchmark(10000);
+      perfProfiler.report();
+      return res.snapshot;
+    });
+
     // Animation loop with Software WebGL pacing
     let frameIdRef = 0;
     let disposed = false;
@@ -876,6 +924,7 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
     let totalElapsed = 0;
     let lastTelemetryPush = 0;
     let finishedSent = false;
+    let particlesWereActive = true;
 
     const gamepadOut = createGamepadPollOut();
     const gamepadPrevButtons: boolean[] = [];
@@ -883,6 +932,74 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
     let lastReportedPadId = '';
 
     const smoothedChasePos = new THREE.Vector3().copy(initialPhysics.position);
+
+    let cachedArenaTrackSource: TrackDef | null = null;
+    let cachedArenaTrackUnlimited: TrackDef | null = null;
+
+    const physicsCallbacks: StepPhysicsCallbacks = {
+      onGatePassed: (gateId, isLapComplete) => {
+        fpvAudio.playGatePass(isLapComplete);
+        const curTrack = propsRef.current.track;
+        const passedGate = curTrack.gates.find((g) => g.id === gateId);
+        if (passedGate) {
+          _gateVec.set(
+            passedGate.position[0],
+            passedGate.position[1],
+            passedGate.position[2]
+          );
+          spawnParticleBurst(_gateVec, 18, 13);
+          if (propsRef.current.graphicsQuality !== 'performance') {
+            shockwaves.spawn(_gateVec, passedGate.headingRad, isLapComplete);
+          }
+        }
+        const physState = refsObj.physics;
+        propsRef.current.multiplayer?.onReportProgress(
+          physState.currentLap,
+          physState.currentGateIndex,
+          physState.cleanGates
+        );
+        propsRef.current.onGatePassed(gateId, isLapComplete);
+      },
+      onImpact: (severity, impactPos) => {
+        fpvAudio.playImpact(severity);
+        spawnParticleBurst(impactPos, 18, 10 + severity * 12);
+      },
+      onRaceFinished: () => {
+        if (!finishedSent) {
+          finishedSent = true;
+          const physState = refsObj.physics;
+          const flightDurationSec = Number(unflushedFlightSec.toFixed(1));
+          const distanceKm = Number((unflushedDistM / 1000).toFixed(3));
+          unflushedFlightSec = 0;
+          unflushedDistM = 0;
+          unflushedMaxSpeedKmh = 0;
+          refsObj.recordedGhostFrames.push([
+            Math.round(refsObj.elapsedRaceMs),
+            Number(physState.position.x.toFixed(2)),
+            Number(physState.position.y.toFixed(2)),
+            Number(physState.position.z.toFixed(2)),
+            Number(physState.quaternion.x.toFixed(4)),
+            Number(physState.quaternion.y.toFixed(4)),
+            Number(physState.quaternion.z.toFixed(4)),
+            Number(physState.quaternion.w.toFixed(4)),
+          ]);
+          propsRef.current.onRaceFinished({
+            totalTimeMs: refsObj.elapsedRaceMs,
+            bestLapMs: physState.bestLapMs ?? refsObj.elapsedRaceMs,
+            lapTimesMs: [...physState.lapTimesMs],
+            cleanGates: physState.cleanGates,
+            cleanLapsCompleted: physState.cleanLapsCompleted,
+            bestCleanLapStreakInRun: physState.maxCleanLapStreakInRun,
+            endedCleanStreak: physState.cleanLapStreak,
+            hadImpactInRun: physState.hadImpactInRun,
+            maxSpeedKmh: Math.round(physState.maxSpeedKmhReached),
+            flightDurationSec,
+            distanceKm,
+            recordedGhostFrames: [...refsObj.recordedGhostFrames],
+          });
+        }
+      },
+    };
 
     const afterDraw = (cb: () => void) => {
       const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -903,6 +1020,8 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
 
     const tick = () => {
       if (disposed) return;
+      const profActive = perfProfiler.enabled;
+      const frameStartMs = profActive ? performance.now() : 0;
       const rawDt = clock.getDelta();
       const dt = Math.min(rawDt, 0.05);
       totalElapsed += dt;
@@ -980,34 +1099,39 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
         (gamepadOut.active || activeGamepadConfig.preset === 'rc-radio') &&
         !kbActive;
 
-      const combinedSticks: StickInputs = {
-        throttle: kbActive
-          ? Math.max(touch.throttle, kbThrottle)
-          : useGamepad
-            ? gamepadOut.sticks.throttle
-            : touch.throttle,
-        yaw:
-          (heldKeys['KeyD'] ? 1 : 0) - (heldKeys['KeyA'] ? 1 : 0) ||
-          (useGamepad ? gamepadOut.sticks.yaw : 0) ||
-          touch.yaw,
-        pitch:
-          (heldKeys['ArrowUp'] ? 1 : 0) - (heldKeys['ArrowDown'] ? 1 : 0) ||
-          (useGamepad ? gamepadOut.sticks.pitch : 0) ||
-          touch.pitch,
-        roll:
-          (heldKeys['ArrowRight'] ? 1 : 0) - (heldKeys['ArrowLeft'] ? 1 : 0) ||
-          (useGamepad ? gamepadOut.sticks.roll : 0) ||
-          touch.roll,
-      };
+      _scratchSticks.throttle = kbActive
+        ? Math.max(touch.throttle, kbThrottle)
+        : useGamepad
+          ? gamepadOut.sticks.throttle
+          : touch.throttle;
+      _scratchSticks.yaw =
+        (heldKeys['KeyD'] ? 1 : 0) - (heldKeys['KeyA'] ? 1 : 0) ||
+        (useGamepad ? gamepadOut.sticks.yaw : 0) ||
+        touch.yaw;
+      _scratchSticks.pitch =
+        (heldKeys['ArrowUp'] ? 1 : 0) - (heldKeys['ArrowDown'] ? 1 : 0) ||
+        (useGamepad ? gamepadOut.sticks.pitch : 0) ||
+        touch.pitch;
+      _scratchSticks.roll =
+        (heldKeys['ArrowRight'] ? 1 : 0) - (heldKeys['ArrowLeft'] ? 1 : 0) ||
+        (useGamepad ? gamepadOut.sticks.roll : 0) ||
+        touch.roll;
+      const combinedSticks = _scratchSticks;
 
       const isSpectatingLeader = Boolean(
         mpConfig?.active && mpConfig.spectatingFollowLeader
       );
-      const effectiveTrackForPhysics: TrackDef =
+      let effectiveTrackForPhysics: TrackDef = activeTrack;
+      if (
         mpConfig?.active &&
         (mpConfig.mode === 'laser-tag' || mpConfig.mode === 'drone-tag')
-          ? { ...activeTrack, lapCount: 999 }
-          : activeTrack;
+      ) {
+        if (cachedArenaTrackSource !== activeTrack || !cachedArenaTrackUnlimited) {
+          cachedArenaTrackSource = activeTrack;
+          cachedArenaTrackUnlimited = { ...activeTrack, lapCount: 999 };
+        }
+        effectiveTrackForPhysics = cachedArenaTrackUnlimited;
+      }
 
       if (mode === 'playing') {
         wasPlayingMode = true;
@@ -1037,64 +1161,7 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
             effectiveTrackForPhysics,
             dt,
             refsObj.elapsedRaceMs,
-            {
-              onGatePassed: (gateId, isLapComplete) => {
-                fpvAudio.playGatePass(isLapComplete);
-                const passedGate = activeTrack.gates.find((g) => g.id === gateId);
-                if (passedGate) {
-                  _gateVec.set(
-                    passedGate.position[0],
-                    passedGate.position[1],
-                    passedGate.position[2]
-                  );
-                  spawnParticleBurst(_gateVec, 18, 13);
-                  if (quality !== 'performance') {
-                    shockwaves.spawn(_gateVec, passedGate.headingRad, isLapComplete);
-                  }
-                }
-                mpConfig?.onReportProgress(
-                  phys.currentLap,
-                  phys.currentGateIndex,
-                  phys.cleanGates
-                );
-                propsRef.current.onGatePassed(gateId, isLapComplete);
-              },
-              onImpact: (severity, impactPos) => {
-                fpvAudio.playImpact(severity);
-                spawnParticleBurst(impactPos, 18, 10 + severity * 12);
-              },
-              onRaceFinished: () => {
-                if (!finishedSent) {
-                  finishedSent = true;
-                  const flightDurationSec = Number(unflushedFlightSec.toFixed(1));
-                  const distanceKm = Number((unflushedDistM / 1000).toFixed(3));
-                  unflushedFlightSec = 0;
-                  unflushedDistM = 0;
-                  unflushedMaxSpeedKmh = 0;
-                  // Push final keyframe
-                  refsObj.recordedGhostFrames.push([
-                    Math.round(refsObj.elapsedRaceMs),
-                    Number(phys.position.x.toFixed(2)),
-                    Number(phys.position.y.toFixed(2)),
-                    Number(phys.position.z.toFixed(2)),
-                    Number(phys.quaternion.x.toFixed(4)),
-                    Number(phys.quaternion.y.toFixed(4)),
-                    Number(phys.quaternion.z.toFixed(4)),
-                    Number(phys.quaternion.w.toFixed(4)),
-                  ]);
-                  propsRef.current.onRaceFinished({
-                    totalTimeMs: refsObj.elapsedRaceMs,
-                    bestLapMs: phys.bestLapMs ?? refsObj.elapsedRaceMs,
-                    lapTimesMs: [...phys.lapTimesMs],
-                    cleanGates: phys.cleanGates,
-                    maxSpeedKmh: Math.round(phys.maxSpeedKmhReached),
-                    flightDurationSec,
-                    distanceKm,
-                    recordedGhostFrames: [...refsObj.recordedGhostFrames],
-                  });
-                }
-              },
-            },
+            physicsCallbacks,
             fwDamping
           );
 
@@ -1147,13 +1214,13 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
       // Spin propellers & update player drone mesh
       if (refsObj.droneHandle) {
         const dh = refsObj.droneHandle;
-        dh.propHubs.forEach((hub, idx) => {
+        for (let idx = 0; idx < dh.propHubs.length; idx++) {
           const rpm = mode === 'playing' ? phys.motorRpms[idx] : 0.35;
           const dir = idx === 0 || idx === 3 ? 1 : -1;
-          hub.rotation.y += dir * rpm * dt * 68;
+          dh.propHubs[idx].rotation.y += dir * rpm * dt * 68;
           dh.propBlurDiscs[idx].visible = rpm > 0.32;
           dh.materials.blurDisc.opacity = THREE.MathUtils.clamp((rpm - 0.25) * 0.26, 0.04, 0.24);
-        });
+        }
 
         if (mode === 'title' || mode === 'garage') {
           const firstGate = activeTrack.gates[0];
@@ -1361,7 +1428,7 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
         dt,
         totalElapsed,
         Boolean(mode === 'playing' && mpConfig?.active),
-        mpConfig?.remotePoses ?? new Map(),
+        mpConfig?.remotePoses ?? EMPTY_REMOTE_POSES,
         mpConfig?.pendingLaserBeams ?? [],
         (sparkPos) => spawnParticleBurst(sparkPos, 20, 14)
       );
@@ -1379,10 +1446,12 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
         mode === 'playing' && quality !== 'performance' && refsObj.countdownTimer <= 0 && !isSpectatingLeader
       );
 
-      // Update pooled particles
+      // Update pooled particles (only upload GPU matrix buffer when particles are active or just finished)
+      let anyParticleActive = false;
       for (let i = 0; i < particles.length; i++) {
         const p = particles[i];
         if (p.active) {
+          anyParticleActive = true;
           p.life += dt;
           if (p.life >= p.maxLife) {
             p.active = false;
@@ -1393,13 +1462,18 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
             partDummy.position.copy(p.pos);
             partDummy.scale.setScalar(1 - p.life / p.maxLife);
           }
-        } else {
+          partDummy.updateMatrix();
+          particleMesh.setMatrixAt(i, partDummy.matrix);
+        } else if (particlesWereActive) {
           partDummy.scale.setScalar(0);
+          partDummy.updateMatrix();
+          particleMesh.setMatrixAt(i, partDummy.matrix);
         }
-        partDummy.updateMatrix();
-        particleMesh.setMatrixAt(i, partDummy.matrix);
       }
-      particleMesh.instanceMatrix.needsUpdate = true;
+      if (anyParticleActive || particlesWereActive) {
+        particleMesh.instanceMatrix.needsUpdate = true;
+      }
+      particlesWereActive = anyParticleActive;
 
       // Push throttled telemetry snapshot (~20Hz) to HUD & publish multiplayer pose
       if (mode === 'playing' && totalElapsed - lastTelemetryPush >= 0.05) {
@@ -1503,13 +1577,22 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
           armed: phys.armed,
           crashed: phys.crashCooldown > 0,
           countdownSec: Math.ceil(refsObj.countdownTimer),
+          ...perfProfiler.getLivePidSnapshot(),
         });
       }
 
+      const renderStartMs = profActive ? performance.now() : 0;
       if (isSoftwareGl || quality === 'performance' || !composer) {
         renderer.render(scene, camera);
       } else {
         composer.render();
+      }
+      if (profActive) {
+        const renderEndMs = performance.now();
+        perfProfiler.recordViewportFrame(
+          renderEndMs - frameStartMs,
+          renderEndMs - renderStartMs
+        );
       }
 
       if (isSoftwareGl) {
@@ -1538,6 +1621,7 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
       window.visualViewport?.removeEventListener('resize', handleResize);
       resizeObserver?.disconnect();
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       renderer.domElement.removeEventListener('contextmenu', onCanvasContextMenu);
       renderer.domElement.removeEventListener('pointerdown', onCanvasPointerDown);
       renderer.domElement.removeEventListener('wheel', onCanvasWheel);
@@ -1570,6 +1654,22 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
     <div
       ref={mountRef}
       className="fixed inset-0 w-screen h-dvh overflow-hidden bg-zinc-950"
-    />
+    >
+      {contextLost && (
+        <div
+          role="status"
+          className="fixed inset-0 z-30 flex items-center justify-center bg-zinc-950/90 p-6 text-center pointer-events-none"
+        >
+          <div className="max-w-sm rounded-xl border border-amber-500/40 bg-zinc-900/95 px-5 py-4 shadow-xl space-y-1.5">
+            <div className="text-sm font-display font-bold text-amber-400">
+              Restoring 3D Viewport
+            </div>
+            <p className="text-xs text-zinc-300">
+              GPU rendering paused briefly by your browser. Flight physics will resume automatically.
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
   );
 };

@@ -202,6 +202,7 @@ export function createInitialGarageState(): PlayerGarageState {
     customizationByFrame[frame.id] = {
       frameColor: '#27272a',
       frameFinish: 'matte',
+      canopySkinId: 'factory-satin',
       canopyColor: frame.defaultColors.canopy,
       armAccentColor: frame.defaultColors.accent,
       propColor: frame.defaultColors.prop,
@@ -228,6 +229,7 @@ export function createInitialGarageState(): PlayerGarageState {
     activeCustomBuildId: null,
     hudDensity: 'minimal',
     touchSticksMode: 'auto',
+    showPidLatencyHud: true,
   };
 }
 
@@ -253,6 +255,7 @@ export function normalizeGarageState(loaded: PlayerGarageState): PlayerGarageSta
       loaded.touchSticksMode === 'always' || loaded.touchSticksMode === 'hidden'
         ? loaded.touchSticksMode
         : 'auto',
+    showPidLatencyHud: loaded.showPidLatencyHud ?? true,
     unlockedPartIds,
     customBuilds,
     activeCustomBuildId:

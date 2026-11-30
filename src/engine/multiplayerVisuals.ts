@@ -222,9 +222,15 @@ export function createMultiplayerVisualSystem(
 
       const hex = getTeamHex(pose.team);
       slot.model.materials.canopy.color.set(hex);
+      slot.model.setCanopySkin(pose.canopySkinId ?? 'factory-satin');
       slot.model.materials.accent.color.set(hex);
-      slot.model.materials.led.color.set(pose.isIt ? '#f59e0b' : hex);
-      slot.model.materials.led.emissive.set(pose.isIt ? '#f59e0b' : hex);
+      const activeLedHex = pose.isIt
+        ? '#f59e0b'
+        : pose.team === 'solo' && pose.ledColor
+          ? pose.ledColor
+          : hex;
+      slot.model.materials.led.color.set(activeLedHex);
+      slot.model.materials.led.emissive.set(activeLedHex);
       slot.model.materials.led.emissiveIntensity = pose.respawnInvuln
         ? 0.4 + Math.sin(elapsedSec * 22) * 0.4
         : 2.2;

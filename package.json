@@ -12,7 +12,9 @@
     "start": "node server.js",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "perf": "tsx scripts/perf-suite.ts",
+    "verify:deploy": "tsx scripts/verify-deploy.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

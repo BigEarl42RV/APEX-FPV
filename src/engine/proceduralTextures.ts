@@ -1,6 +1,6 @@
 /* © 2026 SampsonSystem's LLC. All Rights Reserved. Proprietary & Confidential Software. */
 import * as THREE from 'three';
-import type { TrackBiome } from '../types/game';
+import type { CanopySkinId, TrackBiome } from '../types/game';
 
 /**
  * Procedural carbon fiber weave albedo + bump CanvasTexture (zero external 404s)
@@ -292,4 +292,111 @@ export function createBiomeTerrainDetailMaps(
 
   return { bumpMap, roughnessMap };
 }
+
+/**
+ * Procedural PBR Canopy Skin textures (albedo map modulated by canopyColor)
+ */
+export function createCanopySkinTexture(
+  skinId: CanopySkinId,
+  maxAnisotropy: number
+): THREE.CanvasTexture | null {
+  if (skinId === 'factory-satin') return null;
+
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  if (skinId === 'millennium-carbon') {
+    // Crisp 3K diagonal carbon weave with gold championship pinstripes
+    ctx.fillStyle = '#3f3f46';
+    ctx.fillRect(0, 0, size, size);
+    const cell = 16;
+    for (let y = 0; y < size; y += cell) {
+      for (let x = 0; x < size; x += cell) {
+        const alt = ((x / cell + y / cell) & 1) === 0;
+        ctx.fillStyle = alt ? '#71717a' : '#27272a';
+        ctx.fillRect(x, y, cell, cell);
+        ctx.fillStyle = alt ? '#a1a1aa' : '#52525b';
+        ctx.fillRect(x + 2, y + 2, cell - 4, cell - 4);
+      }
+    }
+    ctx.fillStyle = '#fcd34d';
+    ctx.fillRect(size * 0.45, 0, 8, size);
+    ctx.fillRect(size * 0.55 - 8, 0, 8, size);
+  } else if (skinId === 'apex-stripe') {
+    // White-modulated base with bold dark carbon side vents and racing stripes
+    ctx.fillStyle = '#f4f4f5';
+    ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(size * 0.34, 0, 18, size);
+    ctx.fillRect(size * 0.66 - 18, 0, 18, size);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(size * 0.44, 0, 30, size);
+    // Diagonal chevron accents
+    ctx.fillStyle = 'rgba(24,24,27,0.35)';
+    for (let y = 0; y < size; y += 64) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(44, y + 28);
+      ctx.lineTo(0, y + 56);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(size, y);
+      ctx.lineTo(size - 44, y + 28);
+      ctx.lineTo(size, y + 56);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else if (skinId === 'telemetry-vector') {
+    // Low-poly digital vector splinter camo
+    ctx.fillStyle = '#d4d4d8';
+    ctx.fillRect(0, 0, size, size);
+    const polyColors = ['#52525b', '#a1a1aa', '#27272a', '#ffffff'];
+    let seed = 91;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 42; i++) {
+      ctx.fillStyle = polyColors[i % polyColors.length];
+      ctx.beginPath();
+      const cx = rand() * size;
+      const cy = rand() * size;
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + (rand() - 0.5) * 110, cy + (rand() - 0.5) * 110);
+      ctx.lineTo(cx + (rand() - 0.5) * 110, cy + (rand() - 0.5) * 110);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else if (skinId === 'champion-chrome') {
+    // Directional brushed titanium alloy with crisp center telemetry spine
+    const grad = ctx.createLinearGradient(0, 0, size, 0);
+    grad.addColorStop(0, '#a1a1aa');
+    grad.addColorStop(0.35, '#fafafa');
+    grad.addColorStop(0.5, '#d4d4d8');
+    grad.addColorStop(0.65, '#fafafa');
+    grad.addColorStop(1, '#a1a1aa');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    for (let y = 0; y < size; y += 4) {
+      ctx.fillRect(0, y, size, 1);
+    }
+    ctx.fillStyle = '#27272a';
+    ctx.fillRect(size * 0.48, 0, size * 0.04, size);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(9, 9);
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
 

@@ -144,6 +144,25 @@ export const TouchController: React.FC<TouchControllerProps> = ({
     syncRefsToSticks();
   }, [stickMode, sticksVisible, syncRefsToSticks]);
 
+  useEffect(() => {
+    const resetSticksNeutral = () => {
+      leftPointerId.current = null;
+      rightPointerId.current = null;
+      leftPos.current = { x: 0, y: stickMode === 'mode2' ? -1 : 0 };
+      rightPos.current = { x: 0, y: stickMode === 'mode1' ? -1 : 0 };
+      syncRefsToSticks();
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) resetSticksNeutral();
+    };
+    window.addEventListener('blur', resetSticksNeutral);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('blur', resetSticksNeutral);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [stickMode, syncRefsToSticks]);
+
   const computeGimbalNorm = (
     el: HTMLElement,
     clientX: number,
@@ -271,7 +290,7 @@ export const TouchController: React.FC<TouchControllerProps> = ({
                   e.stopPropagation();
                   onFireLaser();
                 }}
-                className="flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] text-[11px] font-display font-bold text-zinc-950 bg-rose-500 hover:bg-rose-400 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="flex items-center justify-center gap-1 px-2.5 min-h-[44px] sm:min-h-[36px] text-[11px] font-display font-bold text-zinc-950 bg-rose-500 hover:bg-rose-400 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
                 title="Fire Pulse (F / Click / RB)"
               >
                 <Crosshair className="w-3.5 h-3.5" />
@@ -283,7 +302,7 @@ export const TouchController: React.FC<TouchControllerProps> = ({
                 <button
                   type="button"
                   onClick={onCycleFlightMode}
-                  className="px-1.5 sm:px-2 py-1.5 text-[10px] sm:text-[11px] font-semibold text-amber-400 hover:bg-zinc-800 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="flex items-center justify-center px-2 min-h-[44px] sm:min-h-[36px] text-[10px] sm:text-[11px] font-semibold text-amber-400 hover:bg-zinc-800 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                   title="Switch Flight Mode (M)"
                 >
                   {flightMode === 'acro'
@@ -295,10 +314,10 @@ export const TouchController: React.FC<TouchControllerProps> = ({
                 <button
                   type="button"
                   onClick={onToggleCamera}
-                  className="flex items-center gap-1 px-1.5 sm:px-2 py-1.5 text-[10px] sm:text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="flex items-center justify-center gap-1 px-2 min-h-[44px] sm:min-h-[36px] text-[10px] sm:text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
                   title="Switch Camera (C)"
                 >
-                  <Camera className="w-3 h-3 text-cyan-400" />
+                  <Camera className="w-3.5 h-3.5 text-cyan-400" />
                   <span className="hidden xs:inline sm:inline">
                     {cameraView === 'fpv' ? 'FPV' : 'Chase'}
                   </span>
@@ -306,7 +325,7 @@ export const TouchController: React.FC<TouchControllerProps> = ({
                 <button
                   type="button"
                   onClick={onResetDrone}
-                  className="p-1.5 text-zinc-300 hover:text-white hover:bg-zinc-800 rounded transition-colors cursor-pointer"
+                  className="flex items-center justify-center min-w-[40px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] text-zinc-300 hover:text-white hover:bg-zinc-800 rounded transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                   aria-label="Reset Drone"
                   title="Reset to Grid (R)"
                 >
@@ -315,7 +334,7 @@ export const TouchController: React.FC<TouchControllerProps> = ({
                 <button
                   type="button"
                   onClick={onToggleMute}
-                  className="p-1.5 text-zinc-300 hover:text-white hover:bg-zinc-800 rounded transition-colors cursor-pointer"
+                  className="flex items-center justify-center min-w-[40px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] text-zinc-300 hover:text-white hover:bg-zinc-800 rounded transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                   aria-label={muted ? 'Unmute Audio' : 'Mute Audio'}
                   title="Toggle Audio"
                 >
@@ -331,10 +350,10 @@ export const TouchController: React.FC<TouchControllerProps> = ({
             <button
               type="button"
               onClick={onToggleHudDensity}
-              className="flex items-center gap-1 px-1.5 sm:px-2 py-1.5 text-[10px] sm:text-[11px] font-medium text-zinc-300 hover:text-white hover:bg-zinc-800 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="flex items-center justify-center gap-1 px-2 min-w-[40px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] text-[10px] sm:text-[11px] font-medium text-zinc-300 hover:text-white hover:bg-zinc-800 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
               title="Toggle Minimal / Pure HUD (H)"
             >
-              <Eye className="w-3 h-3 text-zinc-400" />
+              <Eye className="w-3.5 h-3.5 text-zinc-400" />
               <span className="hidden sm:inline">
                 {hudDensity === 'minimal' ? 'HUD' : 'Pure'}
               </span>
@@ -343,10 +362,10 @@ export const TouchController: React.FC<TouchControllerProps> = ({
             <button
               type="button"
               onClick={onPause}
-              className="flex items-center gap-1 px-2 py-1.5 text-[10px] sm:text-[11px] font-semibold text-zinc-100 bg-zinc-800/80 hover:bg-zinc-700 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="flex items-center justify-center gap-1 px-2.5 min-w-[40px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] text-[10px] sm:text-[11px] font-semibold text-zinc-100 bg-zinc-800/80 hover:bg-zinc-700 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
               title="Pause (Esc)"
             >
-              <Pause className="w-3 h-3" />
+              <Pause className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Pause</span>
             </button>
           </div>

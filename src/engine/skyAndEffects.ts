@@ -144,17 +144,28 @@ export function buildAtmosphericSkyDome(initialBiome: TrackBiome): AtmosphericSk
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
 
+  let currentBiome: TrackBiome = initialBiome;
+  let currentShowClouds: boolean | null = null;
+
   return {
     mesh,
     update: (elapsedSec: number, biome: TrackBiome, showClouds: boolean) => {
-      const next = SKY_THEMES[biome];
       mat.uniforms.uTime.value = elapsedSec;
-      mat.uniforms.uZenith.value.setHex(next.zenith);
-      mat.uniforms.uHorizon.value.setHex(next.horizon);
-      mat.uniforms.uSunGlow.value.setHex(next.sunGlow);
-      mat.uniforms.uCloudTint.value.setHex(next.cloudTint);
-      mat.uniforms.uSunDir.value.set(...next.sunDir).normalize();
-      mat.uniforms.uCloudStrength.value = showClouds ? 1.0 : 0.0;
+      if (biome !== currentBiome) {
+        currentBiome = biome;
+        const next = SKY_THEMES[biome];
+        mat.uniforms.uZenith.value.setHex(next.zenith);
+        mat.uniforms.uHorizon.value.setHex(next.horizon);
+        mat.uniforms.uSunGlow.value.setHex(next.sunGlow);
+        mat.uniforms.uCloudTint.value.setHex(next.cloudTint);
+        mat.uniforms.uSunDir.value
+          .set(next.sunDir[0], next.sunDir[1], next.sunDir[2])
+          .normalize();
+      }
+      if (showClouds !== currentShowClouds) {
+        currentShowClouds = showClouds;
+        mat.uniforms.uCloudStrength.value = showClouds ? 1.0 : 0.0;
+      }
     },
     dispose: () => {
       geo.dispose();

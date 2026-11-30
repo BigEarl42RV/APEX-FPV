@@ -1,5 +1,11 @@
 /* © 2026 SampsonSystem's LLC. All Rights Reserved. Proprietary & Confidential Software. */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { registerSW } from 'virtual:pwa-register';
+import type { TrackDef } from '../types/game';
+import {
+  getCachedTrackCount,
+  syncTrackDefinitionsToCache,
+} from '../utils/offlineTrackCache';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -90,3 +96,91 @@ export function useOnlineStatus() {
 
   return isOnline;
 }
+
+export function useOfflineSW(tracksToCache: TrackDef[]) {
+  const [offlineReady, setOfflineReady] = useState(false);
+  const [needRefresh, setNeedRefresh] = useState(false);
+  const [cachedTrackCount, setCachedTrackCount] = useState(tracksToCache.length);
+  const updateFnRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(
+    null
+  );
+  const tracksRef = useRef(tracksToCache);
+  tracksRef.current = tracksToCache;
+
+  useEffect(() => {
+    let active = true;
+    let refreshTimer: number | undefined;
+
+    void getCachedTrackCount().then((count) => {
+      if (active && count > 0) setCachedTrackCount(count);
+    });
+
+    const updateSW = registerSW({
+      immediate: true,
+      onOfflineReady() {
+        void syncTrackDefinitionsToCache(tracksRef.current).then((count) => {
+          if (!active) return;
+          setCachedTrackCount(count);
+          setOfflineReady(true);
+        });
+      },
+      onNeedRefresh() {
+        if (!active) return;
+        setNeedRefresh(true);
+      },
+      onRegisteredSW(_swUrl, registration) {
+        if (!registration || !active) return;
+        refreshTimer = window.setInterval(() => {
+          void registration.update();
+        }, 30 * 60 * 1000);
+      },
+    });
+    updateFnRef.current = updateSW;
+
+    return () => {
+      active = false;
+      if (refreshTimer !== undefined) {
+        window.clearInterval(refreshTimer);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!offlineReady) return;
+    const timer = window.setTimeout(() => setOfflineReady(false), 4500);
+    return () => window.clearTimeout(timer);
+  }, [offlineReady]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void syncTrackDefinitionsToCache(tracksToCache).then((count) => {
+      if (!cancelled) setCachedTrackCount(count);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [tracksToCache]);
+
+  const applyUpdate = useCallback(() => {
+    setNeedRefresh(false);
+    void updateFnRef.current?.(true);
+  }, []);
+
+  const dismissOfflineReady = useCallback(() => {
+    setOfflineReady(false);
+  }, []);
+
+  const dismissUpdate = useCallback(() => {
+    setNeedRefresh(false);
+  }, []);
+
+  return {
+    offlineReady,
+    needRefresh,
+    cachedTrackCount,
+    applyUpdate,
+    dismissOfflineReady,
+    dismissUpdate,
+  };
+}
+

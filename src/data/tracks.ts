@@ -37,8 +37,19 @@ export function sampleTrackTerrainHeight(
   // along radial/azimuthal projection of the sampled elevation profile
   if (track.elevationProfileM && track.elevationProfileM.length >= 2) {
     const prof = track.elevationProfileM;
-    const minE = track.minElevationM ?? Math.min(...prof);
-    const maxE = track.maxElevationM ?? Math.max(...prof);
+    let minE = track.minElevationM;
+    let maxE = track.maxElevationM;
+    if (minE === undefined || maxE === undefined) {
+      let lo = prof[0];
+      let hi = prof[0];
+      for (let i = 1; i < prof.length; i++) {
+        const v = prof[i];
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+      minE = minE ?? lo;
+      maxE = maxE ?? hi;
+    }
     const span = Math.max(1, maxE - minE);
     // Map world angle around origin to elevation sample index
     const angle = Math.atan2(z, x); // -PI..PI

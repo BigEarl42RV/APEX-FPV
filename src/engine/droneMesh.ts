@@ -1,13 +1,17 @@
 /* © 2026 SampsonSystem's LLC. All Rights Reserved. Proprietary & Confidential Software. */
 import * as THREE from 'three';
 import type {
+  CanopySkinId,
   DroneCustomization,
   DroneFrameId,
   DroneVisualBlueprint,
   FrameFinish,
 } from '../types/game';
 import { getFactoryFrameBlueprint } from '../data/droneBuilder';
-import { createCarbonFiberTextures } from './proceduralTextures';
+import {
+  createCanopySkinTexture,
+  createCarbonFiberTextures,
+} from './proceduralTextures';
 
 export interface DroneModelHandles {
   root: THREE.Group;
@@ -22,6 +26,7 @@ export interface DroneModelHandles {
     blurDisc: THREE.MeshBasicMaterial;
   };
   setFrameFinish: (finish: FrameFinish) => void;
+  setCanopySkin: (skinId: CanopySkinId) => void;
   setCameraTilt: (deg: number) => void;
   setExploded: (amount: number) => void;
   dispose: () => void;
@@ -92,6 +97,8 @@ export function buildProceduralDroneModel(
     clearcoat: 0.08,
   });
   applyFrameFinishToMat(carbonMat, customization.frameFinish ?? 'matte');
+
+  const canopyTextureCache = new Map<CanopySkinId, THREE.CanvasTexture | null>();
   const canopyMat = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(customization.canopyColor),
     roughness: 0.22,
@@ -99,6 +106,44 @@ export function buildProceduralDroneModel(
     clearcoat: 0.9,
     clearcoatRoughness: 0.12,
   });
+  let currentCanopySkin: CanopySkinId | null = null;
+  const applyCanopySkinToMat = (skinId: CanopySkinId) => {
+    if (currentCanopySkin === skinId) return;
+    currentCanopySkin = skinId;
+    if (!canopyTextureCache.has(skinId)) {
+      canopyTextureCache.set(skinId, createCanopySkinTexture(skinId, maxAnisotropy));
+    }
+    const tex = canopyTextureCache.get(skinId) ?? null;
+    canopyMat.map = tex;
+    if (skinId === 'champion-chrome') {
+      canopyMat.roughness = 0.14;
+      canopyMat.metalness = 0.88;
+      canopyMat.clearcoat = 0.95;
+      canopyMat.clearcoatRoughness = 0.06;
+    } else if (skinId === 'millennium-carbon') {
+      canopyMat.roughness = 0.28;
+      canopyMat.metalness = 0.42;
+      canopyMat.clearcoat = 0.82;
+      canopyMat.clearcoatRoughness = 0.14;
+    } else if (skinId === 'telemetry-vector') {
+      canopyMat.roughness = 0.46;
+      canopyMat.metalness = 0.22;
+      canopyMat.clearcoat = 0.3;
+      canopyMat.clearcoatRoughness = 0.28;
+    } else if (skinId === 'apex-stripe') {
+      canopyMat.roughness = 0.16;
+      canopyMat.metalness = 0.28;
+      canopyMat.clearcoat = 0.96;
+      canopyMat.clearcoatRoughness = 0.08;
+    } else {
+      canopyMat.roughness = 0.22;
+      canopyMat.metalness = 0.35;
+      canopyMat.clearcoat = 0.9;
+      canopyMat.clearcoatRoughness = 0.12;
+    }
+    canopyMat.needsUpdate = true;
+  };
+  applyCanopySkinToMat(customization.canopySkinId ?? 'factory-satin');
   const accentMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(customization.armAccentColor),
     roughness: 0.28,
@@ -531,6 +576,9 @@ export function buildProceduralDroneModel(
     setFrameFinish: (finish: FrameFinish) => {
       applyFrameFinishToMat(carbonMat, finish);
     },
+    setCanopySkin: (skinId: CanopySkinId) => {
+      applyCanopySkinToMat(skinId);
+    },
     setCameraTilt: (deg: number) => {
       camGroup.rotation.x = THREE.MathUtils.degToRad(deg);
     },
@@ -540,6 +588,8 @@ export function buildProceduralDroneModel(
       materialsToDispose.forEach((m) => m.dispose());
       carbonMap.dispose();
       carbonBump.dispose();
+      canopyTextureCache.forEach((tex) => tex?.dispose());
+      canopyTextureCache.clear();
     },
   };
 }

@@ -1,14 +1,15 @@
 /* © 2026 SampsonSystem's LLC. All Rights Reserved. Proprietary & Confidential Software. */
 import crypto from 'crypto';
-import type { IncomingMessage } from 'http';
+import type { IncomingMessage, Server as HttpServer } from 'http';
+import type { Duplex } from 'stream';
 import { WebSocketServer, WebSocket } from 'ws';
-import type { Server as HttpServer } from 'http';
 import { BUILTIN_TRACKS, sampleTrackTerrainHeight } from '../data/tracks';
 import {
   DEFAULT_RULES_BY_MODE,
   sanitizeRoomRules,
 } from '../data/multiplayerPresets';
 import type {
+  CanopySkinId,
   DroneFrameId,
   GhostKeyframe,
   TrackDef,
@@ -47,6 +48,13 @@ const BOT_FRAME_IDS: DroneFrameId[] = [
   'veloce-210',
   'kestrel-35',
   'helios-7',
+];
+const VALID_CANOPY_SKINS: CanopySkinId[] = [
+  'factory-satin',
+  'millennium-carbon',
+  'apex-stripe',
+  'telemetry-vector',
+  'champion-chrome',
 ];
 
 function genCode(len = 6): string {
@@ -305,7 +313,9 @@ function raySphereDistance(
 }
 
 export class MultiplayerServerManager {
+  private httpServer: HttpServer;
   private wss: WebSocketServer;
+  private upgradeHandler: (req: IncomingMessage, socket: Duplex, head: Buffer) => void;
   private clients = new Map<string, ClientSession>();
   private rooms = new Map<string, InternalRoom>();
   private parties = new Map<string, InternalParty>();
@@ -313,13 +323,22 @@ export class MultiplayerServerManager {
   private lastTickMs = Date.now();
 
   constructor(httpServer: HttpServer) {
+    this.httpServer = httpServer;
     this.wss = new WebSocketServer({
-      server: httpServer,
-      path: '/ws',
+      noServer: true,
       maxPayload: 256 * 1024,
     });
 
     this.wss.on('connection', (ws, req) => this.handleConnection(ws, req));
+
+    this.upgradeHandler = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+      const pathname = (req.url || '').split('?')[0];
+      if (pathname !== '/ws') return;
+      this.wss.handleUpgrade(req, socket, head, (ws) => {
+        this.wss.emit('connection', ws, req);
+      });
+    };
+    this.httpServer.on('upgrade', this.upgradeHandler);
     this.tickHandle = setInterval(() => this.tick(), 50);
   }
 
@@ -355,6 +374,7 @@ export class MultiplayerServerManager {
       clearInterval(this.tickHandle);
       this.tickHandle = null;
     }
+    this.httpServer.off('upgrade', this.upgradeHandler);
     this.wss.close();
   }
 
@@ -364,14 +384,22 @@ export class MultiplayerServerManager {
     }
   }
 
+  private sendRaw(ws: WebSocket, serialized: string): void {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(serialized);
+    }
+  }
+
   private sendError(client: ClientSession, message: string): void {
     this.send(client.ws, { type: 'error', message });
   }
 
   private broadcastDirectory(): void {
+    if (this.clients.size === 0) return;
     const rooms = this.getPublicRooms();
+    const payload = JSON.stringify({ type: 'rooms_list', rooms } satisfies ServerWsMessage);
     for (const c of this.clients.values()) {
-      this.send(c.ws, { type: 'rooms_list', rooms });
+      this.sendRaw(c.ws, payload);
     }
   }
 
@@ -391,6 +419,7 @@ export class MultiplayerServerManager {
             callsign: c.identity.callsign,
             isLeader: id === party.leaderId,
             equippedBadgeId: c.identity.equippedBadgeId ?? null,
+            rankTitle: c.identity.rankTitle,
           };
         })
         .filter((x): x is NonNullable<typeof x> => x !== null),
@@ -464,18 +493,23 @@ export class MultiplayerServerManager {
 
   private broadcastRoom(room: InternalRoom): void {
     const snap = this.buildRoomSnapshot(room);
+    const payload = JSON.stringify({ type: 'room_state', room: snap } satisfies ServerWsMessage);
     for (const p of room.participants.values()) {
       if (p.isBot) continue;
       const c = this.clients.get(p.id);
-      if (c) this.send(c.ws, { type: 'room_state', room: snap });
+      if (c) this.sendRaw(c.ws, payload);
     }
   }
 
   private broadcastRoomMessage(room: InternalRoom, msg: ServerWsMessage): void {
+    let payload: string | null = null;
     for (const p of room.participants.values()) {
       if (p.isBot) continue;
       const c = this.clients.get(p.id);
-      if (c) this.send(c.ws, msg);
+      if (c && c.ws.readyState === WebSocket.OPEN) {
+        if (payload === null) payload = JSON.stringify(msg);
+        c.ws.send(payload);
+      }
     }
   }
 
@@ -509,7 +543,9 @@ export class MultiplayerServerManager {
         frameId: 'apex-x5',
         ledColor: '#f59e0b',
         canopyColor: '#f59e0b',
+        canopySkinId: 'factory-satin',
         equippedBadgeId: null,
+        rankTitle: 'Cadet Pilot',
       },
       partyId: null,
       roomId: null,
@@ -642,6 +678,10 @@ export class MultiplayerServerManager {
       /^\[BOT\]\s*/i,
       ''
     );
+    const canopySkinId =
+      identity.canopySkinId && VALID_CANOPY_SKINS.includes(identity.canopySkinId)
+        ? identity.canopySkinId
+        : 'factory-satin';
     client.identity = {
       callsign,
       frameId: BOT_FRAME_IDS.includes(identity.frameId)
@@ -649,7 +689,9 @@ export class MultiplayerServerManager {
         : client.identity.frameId,
       ledColor: sanitizeText(identity.ledColor, 16, '#f59e0b'),
       canopyColor: sanitizeText(identity.canopyColor, 16, '#f59e0b'),
+      canopySkinId,
       equippedBadgeId: identity.equippedBadgeId ?? null,
+      rankTitle: sanitizeText(identity.rankTitle, 32, 'Cadet Pilot'),
     };
     if (client.partyId) this.broadcastParty(client.partyId);
     if (client.roomId) {
@@ -660,7 +702,9 @@ export class MultiplayerServerManager {
         p.frameId = client.identity.frameId;
         p.ledColor = client.identity.ledColor;
         p.canopyColor = client.identity.canopyColor;
+        p.canopySkinId = client.identity.canopySkinId;
         p.equippedBadgeId = client.identity.equippedBadgeId;
+        p.rankTitle = client.identity.rankTitle;
         this.broadcastRoom(room);
       }
     }
@@ -762,7 +806,9 @@ export class MultiplayerServerManager {
       frameId: client.identity.frameId,
       ledColor: client.identity.ledColor,
       canopyColor: client.identity.canopyColor,
+      canopySkinId: client.identity.canopySkinId ?? 'factory-satin',
       equippedBadgeId: client.identity.equippedBadgeId ?? null,
+      rankTitle: client.identity.rankTitle ?? 'Cadet Pilot',
       score: 0,
       hits: 0,
       deaths: 0,
@@ -837,7 +883,9 @@ export class MultiplayerServerManager {
         frameId: BOT_FRAME_IDS[botIdx % BOT_FRAME_IDS.length],
         ledColor: team === 'red' ? '#ef4444' : team === 'blue' ? '#06b6d4' : '#f59e0b',
         canopyColor: team === 'red' ? '#ef4444' : team === 'blue' ? '#06b6d4' : '#f59e0b',
+        canopySkinId: 'factory-satin',
         equippedBadgeId: null,
+        rankTitle: 'AI Wingman',
         score: 0,
         hits: 0,
         deaths: 0,
@@ -2105,30 +2153,44 @@ export class MultiplayerServerManager {
         }
       }
 
-      // Broadcast 20 Hz pose batch to room humans
-      const poses: MultiplayerPose[] = Array.from(room.participants.values()).map((p) => ({
-        playerId: p.id,
-        x: p.pose.x,
-        y: p.pose.y,
-        z: p.pose.z,
-        qx: p.pose.qx,
-        qy: p.pose.qy,
-        qz: p.pose.qz,
-        qw: p.pose.qw,
-        vx: p.pose.vx,
-        vy: p.pose.vy,
-        vz: p.pose.vz,
-        shieldHp: p.shieldHp,
-        maxShieldHp: p.maxShieldHp,
-        isIt: p.isIt,
-        eliminated: p.eliminated,
-        respawnInvuln: now < p.respawnInvulnUntilMs,
-        team: p.team,
-        callsign: p.callsign,
-        isBot: p.isBot,
-        ts: now,
-      }));
-      this.broadcastRoomMessage(room, { type: 'pose_batch', poses });
+      // Broadcast 20 Hz pose batch to room humans (skip building poses if no humans remain)
+      let hasHumans = false;
+      for (const p of room.participants.values()) {
+        if (!p.isBot) {
+          hasHumans = true;
+          break;
+        }
+      }
+      if (hasHumans) {
+        const poses: MultiplayerPose[] = [];
+        for (const p of room.participants.values()) {
+          poses.push({
+            playerId: p.id,
+            x: p.pose.x,
+            y: p.pose.y,
+            z: p.pose.z,
+            qx: p.pose.qx,
+            qy: p.pose.qy,
+            qz: p.pose.qz,
+            qw: p.pose.qw,
+            vx: p.pose.vx,
+            vy: p.pose.vy,
+            vz: p.pose.vz,
+            shieldHp: p.shieldHp,
+            maxShieldHp: p.maxShieldHp,
+            isIt: p.isIt,
+            eliminated: p.eliminated,
+            respawnInvuln: now < p.respawnInvulnUntilMs,
+            team: p.team,
+            callsign: p.callsign,
+            isBot: p.isBot,
+            canopySkinId: p.canopySkinId ?? 'factory-satin',
+            ledColor: p.ledColor,
+            ts: now,
+          });
+        }
+        this.broadcastRoomMessage(room, { type: 'pose_batch', poses });
+      }
     }
   }
 

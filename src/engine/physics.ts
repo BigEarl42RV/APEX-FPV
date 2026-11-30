@@ -9,6 +9,7 @@ import type {
   TrackDef,
 } from '../types/game';
 import { sampleTrackTerrainHeight } from '../data/tracks';
+import { perfProfiler } from './perfProfiler';
 
 export interface DronePhysicsState {
   position: THREE.Vector3;
@@ -32,6 +33,11 @@ export interface DronePhysicsState {
   bestLapMs: number | null;
   lastSplitDeltaMs: number | null;
   cleanGates: number;
+  currentLapClean: boolean;
+  cleanLapStreak: number;
+  maxCleanLapStreakInRun: number;
+  cleanLapsCompleted: number;
+  hadImpactInRun: boolean;
   maxSpeedKmhReached: number;
   finished: boolean;
 }
@@ -52,6 +58,22 @@ const _gateRight = new THREE.Vector3();
 const _toPrev = new THREE.Vector3();
 const _toCurr = new THREE.Vector3();
 const _crossPt = new THREE.Vector3();
+
+// Per-track cached obstacle base ground elevations to eliminate redundant terrain trig evaluations
+const _obstacleGroundCache = new WeakMap<TrackDef, Float32Array>();
+
+function getObstacleGroundHeights(track: TrackDef): Float32Array {
+  let cached = _obstacleGroundCache.get(track);
+  if (!cached || cached.length !== track.obstacles.length) {
+    cached = new Float32Array(track.obstacles.length);
+    for (let i = 0; i < track.obstacles.length; i++) {
+      const obs = track.obstacles[i];
+      cached[i] = sampleTrackTerrainHeight(obs.x, obs.z, track);
+    }
+    _obstacleGroundCache.set(track, cached);
+  }
+  return cached;
+}
 
 /**
  * Authentic Betaflight Rate Curve calculation (deg/s -> rad/s)
@@ -126,6 +148,11 @@ export function createInitialPhysicsState(
     bestLapMs: null,
     lastSplitDeltaMs: null,
     cleanGates: 0,
+    currentLapClean: true,
+    cleanLapStreak: 0,
+    maxCleanLapStreakInRun: 0,
+    cleanLapsCompleted: 0,
+    hadImpactInRun: false,
     maxSpeedKmhReached: 0,
     finished: false,
   };
@@ -149,6 +176,10 @@ export function stepDronePhysics(
   callbacks?: StepPhysicsCallbacks,
   propwashDamping = 0
 ): void {
+  const profActive = perfProfiler.enabled;
+  const measurePid = profActive || perfProfiler.hudEnabled;
+  const tStart = measurePid ? performance.now() : 0;
+
   if (state.hitstopTimer > 0) {
     state.hitstopTimer = Math.max(0, state.hitstopTimer - dt);
     return;
@@ -239,6 +270,11 @@ export function stepDronePhysics(
   // Compute local thrust direction in world space
   _localUp.set(0, 1, 0).applyQuaternion(state.quaternion).normalize();
 
+  const tAfterPid = measurePid ? performance.now() : 0;
+  if (!profActive && measurePid) {
+    perfProfiler.recordLivePidTick(tAfterPid - tStart);
+  }
+
   // Ground effect boost when flying low over terrain
   const groundY = sampleTrackTerrainHeight(state.position.x, state.position.z, track);
   const agl = Math.max(0, state.position.y - groundY);
@@ -295,6 +331,9 @@ export function stepDronePhysics(
       state.shakeIntensity = Math.max(state.shakeIntensity, 0.45 + severity * 0.55);
       state.hitstopTimer = 0.045;
       state.crashCooldown = 0.35;
+      state.currentLapClean = false;
+      state.cleanLapStreak = 0;
+      state.hadImpactInRun = true;
       callbacks?.onImpact?.(severity, state.position);
       // Bounce upward slightly and damp horizontal speed
       state.velocity.y = Math.max(1.8, impactSpeed * 0.35);
@@ -318,16 +357,30 @@ export function stepDronePhysics(
     state.velocity.z *= -0.4;
   }
 
-  // Obstacle cylindrical collision checks
-  for (let i = 0; i < track.obstacles.length; i++) {
-    const obs = track.obstacles[i];
-    const obsGround = sampleTrackTerrainHeight(obs.x, obs.z, track);
-    if (state.position.y <= obsGround + obs.height) {
-      const dx = state.position.x - obs.x;
-      const dz = state.position.z - obs.z;
-      const dist = Math.hypot(dx, dz);
-      const hitRad = obs.radius + stats.armSpanM * 0.6;
-      if (dist < hitRad && dist > 0.001) {
+  const tAfterTerrain = profActive ? performance.now() : 0;
+
+  // Obstacle cylindrical collision checks (2D squared-distance pre-cull + cached ground elevation)
+  const obsCount = track.obstacles.length;
+  if (obsCount > 0) {
+    const obsGrounds = getObstacleGroundHeights(track);
+    const armMargin = stats.armSpanM * 0.6;
+    const px = state.position.x;
+    const py = state.position.y;
+    const pz = state.position.z;
+
+    for (let i = 0; i < obsCount; i++) {
+      const obs = track.obstacles[i];
+      const hitRad = obs.radius + armMargin;
+      const dx = px - obs.x;
+      if (dx > hitRad || dx < -hitRad) continue;
+      const dz = pz - obs.z;
+      if (dz > hitRad || dz < -hitRad) continue;
+
+      const distSq = dx * dx + dz * dz;
+      if (distSq >= hitRad * hitRad || distSq <= 0.000001) continue;
+
+      if (py <= obsGrounds[i] + obs.height) {
+        const dist = Math.sqrt(distSq);
         const nx = dx / dist;
         const nz = dz / dist;
         state.position.x = obs.x + nx * hitRad;
@@ -340,11 +393,16 @@ export function stepDronePhysics(
           state.shakeIntensity = Math.max(state.shakeIntensity, 0.5 + sev * 0.5);
           state.hitstopTimer = 0.05;
           state.crashCooldown = 0.35;
+          state.currentLapClean = false;
+          state.cleanLapStreak = 0;
+          state.hadImpactInRun = true;
           callbacks?.onImpact?.(sev, state.position);
         }
       }
     }
   }
+
+  const tAfterObstacles = profActive ? performance.now() : 0;
 
   // Gate crossing detection (segment vs gate plane intersection)
   if (!state.finished && track.gates.length > 0) {
@@ -365,7 +423,7 @@ export function stepDronePhysics(
       const tCross = denom > 0.0001 ? Math.abs(dPrev) / denom : 0.5;
       _crossPt.lerpVectors(state.prevPosition, state.position, tCross);
 
-      const relX = _crossPt.clone().sub(_gateCenter).dot(_gateRight);
+      const relX = _toCurr.subVectors(_crossPt, _gateCenter).dot(_gateRight);
       const relY = _crossPt.y - _gateCenter.y;
 
       // Generous race-gate aperture check (+0.8m tolerance for exhilarating flow)
@@ -388,6 +446,17 @@ export function stepDronePhysics(
           state.lapStartTimeMs = elapsedRaceMs;
           state.currentGateIndex = 0;
 
+          if (state.currentLapClean) {
+            state.cleanLapsCompleted++;
+            state.cleanLapStreak++;
+            if (state.cleanLapStreak > state.maxCleanLapStreakInRun) {
+              state.maxCleanLapStreakInRun = state.cleanLapStreak;
+            }
+          } else {
+            state.cleanLapStreak = 0;
+          }
+          state.currentLapClean = true;
+
           if (state.currentLap >= track.lapCount) {
             state.finished = true;
             callbacks?.onGatePassed?.(gate.id, true);
@@ -402,5 +471,16 @@ export function stepDronePhysics(
         }
       }
     }
+  }
+
+  if (profActive) {
+    const tEnd = performance.now();
+    perfProfiler.recordPhysicsTick(
+      tAfterPid - tStart,
+      tAfterTerrain - tAfterPid,
+      tAfterObstacles - tAfterTerrain,
+      tEnd - tAfterObstacles,
+      tEnd - tStart
+    );
   }
 }

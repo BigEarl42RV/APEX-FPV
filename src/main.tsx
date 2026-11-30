@@ -2,18 +2,23 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import {
+  classifyMapsError,
+  hasRecognizedMapsErrorSignal,
+  publishMapsError,
+} from './utils/mapsErrors';
 
-// Tier 1 Google Maps Platform Demo Key Quota Handling
+// Google Maps Platform authorization & error classification
 (window as unknown as {gm_authFailure?: () => void}).gm_authFailure = () => {
-  window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+  publishMapsError(classifyMapsError('gm_authFailure'));
 };
 
 const origError = console.error;
 console.error = (...args: unknown[]) => {
   origError.apply(console, args);
   const msg = args.map((a) => String(a)).join(' ');
-  if (msg.includes('OverQuotaMapError') || msg.includes('QuotaExceededError')) {
-    window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+  if (hasRecognizedMapsErrorSignal(msg)) {
+    publishMapsError(classifyMapsError(msg));
   }
 };
 

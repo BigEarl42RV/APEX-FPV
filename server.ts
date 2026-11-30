@@ -15,24 +15,65 @@ async function bootstrap() {
   const mpServer = new MultiplayerServerManager(httpServer);
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'stratum-fpv-multiplayer' });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      service: 'stratum-fpv-multiplayer',
+      mode: process.env.NODE_ENV === 'production' ? 'production' : 'development',
+      uptimeSec: Math.round(process.uptime()),
+      activeRooms: mpServer.getPublicRooms().length,
+    });
   });
 
   app.get('/api/multiplayer/rooms', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ rooms: mpServer.getPublicRooms() });
+  });
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ ok: false, error: 'API endpoint not found' });
   });
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : true,
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    const assetsPrefix = `${path.join(distDir, 'assets')}${path.sep}`;
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (filePath.startsWith(assetsPrefix)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (
+            base === 'index.html' ||
+            base === 'sw.js' ||
+            base === 'registerSW.js' ||
+            base === 'manifest.webmanifest'
+          ) {
+            res.setHeader('Cache-Control', 'no-cache');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=3600');
+          }
+        },
+      })
+    );
+    app.get('*', (req, res) => {
+      if (req.path === '/ws') {
+        res.status(426).json({ ok: false, error: 'WebSocket upgrade required' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
@@ -44,6 +85,7 @@ async function bootstrap() {
   const shutdown = () => {
     mpServer.dispose();
     httpServer.close(() => process.exit(0));
+    httpServer.closeAllConnections?.();
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);

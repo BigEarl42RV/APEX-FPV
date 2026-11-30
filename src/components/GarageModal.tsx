@@ -29,16 +29,22 @@ import {
 } from '../data/progression';
 import { normalizeGamepadConfig } from '../engine/gamepad';
 import {
+  CANOPY_SKINS,
+  DRONE_LED_ACCENTS,
+} from '../data/career';
+import {
   evaluateCustomDroneBuild,
 } from '../data/droneBuilder';
 import { GamepadCalibrationPanel } from './GamepadCalibrationPanel';
 import { BuildBenchPanel } from './BuildBenchPanel';
 import type {
+  CanopySkinId,
   ComputedDroneStats,
   CustomDroneBuild,
   CustomDronePartsSelection,
   DroneCustomization,
   DroneFrameId,
+  DroneLedAccentId,
   FirmwareLevel,
   FlightMode,
   GamepadConfig,
@@ -51,8 +57,20 @@ import type {
   UpgradeCategory,
 } from '../types/game';
 
+export type GarageTab =
+  | 'build'
+  | 'frames'
+  | 'upgrades'
+  | 'software'
+  | 'livery'
+  | 'rates'
+  | 'controller';
+
 interface GarageModalProps {
   garage: PlayerGarageState;
+  initialTab?: GarageTab;
+  unlockedCanopySkinIds?: CanopySkinId[];
+  unlockedLedAccentIds?: DroneLedAccentId[];
   activeRigName: string;
   activeRigClass: string;
   activeRigStats: ComputedDroneStats;
@@ -96,17 +114,11 @@ interface GarageModalProps {
   onLaunchFlight: () => void;
 }
 
-type GarageTab =
-  | 'build'
-  | 'frames'
-  | 'upgrades'
-  | 'software'
-  | 'livery'
-  | 'rates'
-  | 'controller';
-
 export const GarageModal: React.FC<GarageModalProps> = ({
   garage,
+  initialTab,
+  unlockedCanopySkinIds = ['factory-satin'],
+  unlockedLedAccentIds = ['solar-amber', 'cyan-vector'],
   activeRigName,
   activeRigClass,
   activeRigStats,
@@ -149,13 +161,19 @@ export const GarageModal: React.FC<GarageModalProps> = ({
   onClose,
   onLaunchFlight,
 }) => {
-  const [tab, setTab] = useState<GarageTab>('build');
+  const [tab, setTab] = useState<GarageTab>(initialTab ?? 'build');
   const gamepadConfig = normalizeGamepadConfig(garage.gamepad);
   const software = normalizeSoftwareLoadout(garage.software);
   const graphicsQuality: GraphicsQuality = garage.graphicsQuality ?? 'ultra';
 
   const activeUpgrades = garage.upgradesByFrame[garage.selectedFrame];
   const isCustomActive = Boolean(garage.activeCustomBuildId);
+
+  useEffect(() => {
+    if (initialTab) {
+      setTab(initialTab);
+    }
+  }, [initialTab]);
 
   useEffect(() => {
     onChangeBenchTabActive(tab === 'build');
@@ -767,72 +785,178 @@ export const GarageModal: React.FC<GarageModalProps> = ({
           )}
 
           {tab === 'livery' && (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
-              {(
-                [
-                  { key: 'canopyColor', label: 'Canopy Shell' },
-                  { key: 'armAccentColor', label: 'Motor Bells' },
-                  { key: 'propColor', label: 'Propellers' },
-                  { key: 'ledColor', label: 'Arm LEDs' },
-                ] as const
-              ).map(({ key, label }) => (
-                <div
-                  key={key}
-                  className="p-3 rounded-lg bg-zinc-900/70 border border-zinc-800"
-                >
-                  <div className="text-xs font-semibold text-zinc-300 mb-2.5">
-                    {label}
+            <div className="space-y-4">
+              {/* Career-Unlocked Canopy Skins & Drone LED Accents */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                <div className="p-3 rounded-lg bg-zinc-900/70 border border-zinc-800 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-zinc-200 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Canopy Skin</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenCareer}
+                      className="text-[11px] text-cyan-400 hover:text-cyan-300 font-semibold cursor-pointer"
+                    >
+                      Unlock More in Career →
+                    </button>
                   </div>
-                  <div className="grid grid-cols-4 gap-2">
-                    {COLOR_SWATCHES.map((sw) => {
-                      const active = activeCustom[key] === sw.hex;
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {CANOPY_SKINS.map((skin) => {
+                      const unlocked = unlockedCanopySkinIds.includes(skin.id);
+                      const active =
+                        (activeCustom.canopySkinId ?? 'factory-satin') === skin.id;
                       return (
                         <button
-                          key={sw.hex}
+                          key={skin.id}
                           type="button"
+                          disabled={!unlocked}
                           onClick={() =>
-                            onUpdateCustomization({ [key]: sw.hex })
+                            unlocked && onUpdateCustomization({ canopySkinId: skin.id })
                           }
-                          title={sw.name}
-                          className={`w-8 h-8 rounded-md border-2 transition-transform cursor-pointer ${
+                          className={`p-2 rounded-md border text-left transition-colors ${
                             active
-                              ? 'border-white scale-110'
-                              : 'border-zinc-700 hover:scale-105'
+                              ? 'bg-zinc-950 border-amber-500 text-white cursor-pointer'
+                              : unlocked
+                                ? 'bg-zinc-950/70 border-zinc-800 hover:border-zinc-600 text-zinc-200 cursor-pointer'
+                                : 'bg-zinc-950/40 border-zinc-800/60 text-zinc-500 cursor-not-allowed'
                           }`}
-                          style={{ backgroundColor: sw.hex }}
-                          aria-label={`${label}: ${sw.name}`}
-                        />
+                        >
+                          <div className="flex items-center justify-between gap-1.5 text-[11px] font-semibold">
+                            <span className="truncate">{skin.name}</span>
+                            {!unlocked && <Lock className="w-3 h-3 shrink-0" />}
+                          </div>
+                          <div className="text-[10px] text-zinc-400 truncate mt-0.5">
+                            {unlocked ? skin.finishLabel : skin.unlockHint}
+                          </div>
+                        </button>
                       );
                     })}
                   </div>
                 </div>
-              ))}
 
-              <div className="p-3 rounded-lg bg-zinc-900/70 border border-zinc-800 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between text-xs font-semibold text-zinc-300">
-                    <span>FPV Cam Uptilt</span>
-                    <span className="font-mono-tabular text-amber-400">
-                      {activeCustom.cameraTiltDeg}°
+                <div className="p-3 rounded-lg bg-zinc-900/70 border border-zinc-800 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-zinc-200 flex items-center gap-1.5">
+                      <Zap className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>Career Drone LED Accents</span>
+                    </span>
+                    <span className="text-[11px] font-mono-tabular text-zinc-400">
+                      {activeCustom.ledColor.toUpperCase()}
                     </span>
                   </div>
-                  <p className="text-[11px] text-zinc-400 mt-1">
-                    Higher uptilt levels the horizon at top race speeds.
-                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {DRONE_LED_ACCENTS.map((accent) => {
+                      const unlocked = unlockedLedAccentIds.includes(accent.id);
+                      const active =
+                        activeCustom.ledColor.toLowerCase() ===
+                        accent.hex.toLowerCase();
+                      return (
+                        <button
+                          key={accent.id}
+                          type="button"
+                          disabled={!unlocked}
+                          onClick={() =>
+                            unlocked && onUpdateCustomization({ ledColor: accent.hex })
+                          }
+                          className={`p-2 rounded-md border text-left transition-colors flex items-center justify-between gap-2 ${
+                            active
+                              ? 'bg-zinc-950 border-cyan-500 text-white cursor-pointer'
+                              : unlocked
+                                ? 'bg-zinc-950/70 border-zinc-800 hover:border-zinc-600 text-zinc-200 cursor-pointer'
+                                : 'bg-zinc-950/40 border-zinc-800/60 text-zinc-500 cursor-not-allowed'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-3.5 h-3.5 rounded-sm border border-zinc-700 shrink-0"
+                              style={{ backgroundColor: accent.hex }}
+                            />
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-semibold truncate">
+                                {accent.name}
+                              </div>
+                              <div className="text-[10px] text-zinc-400 truncate">
+                                {unlocked ? accent.hex.toUpperCase() : accent.unlockHint}
+                              </div>
+                            </div>
+                          </div>
+                          {!unlocked && <Lock className="w-3 h-3 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <input
-                  type="range"
-                  min={5}
-                  max={55}
-                  step={1}
-                  value={activeCustom.cameraTiltDeg}
-                  onChange={(e) =>
-                    onUpdateCustomization({
-                      cameraTiltDeg: Number(e.target.value),
-                    })
-                  }
-                  className="fpv-slider w-full mt-3"
-                />
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
+                {(
+                  [
+                    { key: 'canopyColor', label: 'Canopy Shell Tint' },
+                    { key: 'armAccentColor', label: 'Motor Bells' },
+                    { key: 'propColor', label: 'Propellers' },
+                    { key: 'ledColor', label: 'Arm LEDs' },
+                  ] as const
+                ).map(({ key, label }) => (
+                  <div
+                    key={key}
+                    className="p-3 rounded-lg bg-zinc-900/70 border border-zinc-800"
+                  >
+                    <div className="text-xs font-semibold text-zinc-300 mb-2.5">
+                      {label}
+                    </div>
+                    <div className="grid grid-cols-4 gap-2">
+                      {COLOR_SWATCHES.map((sw) => {
+                        const active = activeCustom[key] === sw.hex;
+                        return (
+                          <button
+                            key={sw.hex}
+                            type="button"
+                            onClick={() =>
+                              onUpdateCustomization({ [key]: sw.hex })
+                            }
+                            title={sw.name}
+                            className={`w-8 h-8 rounded-md border-2 transition-transform cursor-pointer ${
+                              active
+                                ? 'border-white scale-110'
+                                : 'border-zinc-700 hover:scale-105'
+                            }`}
+                            style={{ backgroundColor: sw.hex }}
+                            aria-label={`${label}: ${sw.name}`}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+
+                <div className="p-3 rounded-lg bg-zinc-900/70 border border-zinc-800 flex flex-col justify-between">
+                  <div>
+                    <div className="flex items-center justify-between text-xs font-semibold text-zinc-300">
+                      <span>FPV Cam Uptilt</span>
+                      <span className="font-mono-tabular text-amber-400">
+                        {activeCustom.cameraTiltDeg}°
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-zinc-400 mt-1">
+                      Higher uptilt levels the horizon at top race speeds.
+                    </p>
+                  </div>
+                  <input
+                    type="range"
+                    min={5}
+                    max={55}
+                    step={1}
+                    value={activeCustom.cameraTiltDeg}
+                    onChange={(e) =>
+                      onUpdateCustomization({
+                        cameraTiltDeg: Number(e.target.value),
+                      })
+                    }
+                    className="fpv-slider w-full mt-3"
+                  />
+                </div>
               </div>
             </div>
           )}

@@ -1,5 +1,6 @@
 /* © 2026 SampsonSystem's LLC. All Rights Reserved. Proprietary & Confidential Software. */
 import type {
+  CanopySkinId,
   CareerBadgeId,
   DroneFrameId,
   GhostKeyframe,
@@ -67,7 +68,9 @@ export interface RoomParticipant {
   frameId: DroneFrameId;
   ledColor: string;
   canopyColor: string;
+  canopySkinId?: CanopySkinId;
   equippedBadgeId?: CareerBadgeId | null;
+  rankTitle?: string;
   // Live match stats
   score: number;
   hits: number;
@@ -92,6 +95,7 @@ export interface PartyMember {
   callsign: string;
   isLeader: boolean;
   equippedBadgeId?: CareerBadgeId | null;
+  rankTitle?: string;
 }
 
 export interface PartyState {
@@ -169,6 +173,8 @@ export interface MultiplayerPose {
   team: TeamId;
   callsign: string;
   isBot: boolean;
+  canopySkinId?: CanopySkinId;
+  ledColor?: string;
   ts: number;
 }
 
@@ -217,7 +223,9 @@ export interface MultiplayerIdentity {
   frameId: DroneFrameId;
   ledColor: string;
   canopyColor: string;
+  canopySkinId?: CanopySkinId;
   equippedBadgeId?: CareerBadgeId | null;
+  rankTitle?: string;
 }
 
 export type ClientWsMessage =

@@ -12,14 +12,21 @@ import {
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
 import {
+  AlertTriangle,
   Award,
   ArrowLeft,
+  CheckCircle2,
   Compass,
+  CreditCard,
+  ExternalLink,
   Eye,
+  HelpCircle,
+  KeyRound,
   Layers,
   MapPin,
   Mountain,
   Play,
+  RefreshCw,
   Search,
   Trash2,
   Trophy,
@@ -28,6 +35,16 @@ import {
 } from 'lucide-react';
 import { BUILTIN_TRACKS, buildTrackFromGoogleMaps } from '../data/tracks';
 import { MEDAL_LABELS } from '../data/progression';
+import { BillingSupportModal } from './BillingSupportModal';
+import {
+  EMPTY_MAPS_ERROR,
+  classifyMapsError,
+  clearMapsError,
+  getLatestMapsError,
+  publishMapsError,
+  subscribeMapsErrors,
+  type MapsErrorState,
+} from '../utils/mapsErrors';
 import type {
   CareerMedalTier,
   CircuitLeaderboardEntry,
@@ -51,15 +68,14 @@ const MAPS_API_KEY =
   (typeof process !== 'undefined' ? process.env.GOOGLE_MAPS_API_KEY : undefined) ||
   '';
 
-function isQuotaError(err: unknown): boolean {
-  const msg = String(err ?? '');
-  return (
-    msg.includes('OVER_QUERY_LIMIT') ||
-    msg.includes('RESOURCE_EXHAUSTED') ||
-    msg.includes('429') ||
-    msg.includes('Quota')
-  );
-}
+const GMP_BILLING_URL =
+  'https://console.cloud.google.com/project/_/billing/enable';
+const GMP_CREDENTIALS_URL =
+  'https://console.cloud.google.com/google/maps-apis/credentials?utm_campaign=gmp_mcp_codeassist_v1_aistudio';
+const GMP_GET_STARTED_URL =
+  'https://developers.google.com/maps/gmp-get-started?utm_campaign=gmp_mcp_codeassist_v1_aistudio';
+const GMP_RESTRICTIONS_URL =
+  'https://docs.cloud.google.com/api-keys/docs/add-restrictions-api-keys?utm_campaign=gmp_mcp_codeassist_v1_aistudio';
 
 interface DiscoveredPlace {
   id: string;
@@ -74,6 +90,9 @@ interface MapBuilderWorkspaceProps {
   bestTimesByTrack: Record<string, number>;
   medalsByTrack: Record<string, CareerMedalTier>;
   leaderboardsByTrack: Record<string, CircuitLeaderboardEntry[]>;
+  mapError: MapsErrorState;
+  onRetryMaps: () => void;
+  onOpenBillingSupport: (code?: string | null) => void;
   onSelectTrack: (track: TrackDef, launchImmediately: boolean) => void;
   onSaveCustomTrack: (track: TrackDef) => void;
 }
@@ -144,6 +163,9 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
   bestTimesByTrack,
   medalsByTrack,
   leaderboardsByTrack,
+  mapError,
+  onRetryMaps,
+  onOpenBillingSupport,
   onSelectTrack,
   onSaveCustomTrack,
 }) => {
@@ -224,8 +246,9 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
           setSuggestions(res.suggestions ?? []);
         })
         .catch((err: unknown) => {
-          if (isQuotaError(err)) {
-            window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+          const classified = classifyMapsError(err);
+          if (classified.kind !== 'none') {
+            publishMapsError(classified);
           }
           setSuggestions([]);
         });
@@ -253,8 +276,9 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
         setElevationSamples(elevations);
         return elevations;
       } catch (err: unknown) {
-        if (isQuotaError(err)) {
-          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+        const classified = classifyMapsError(err);
+        if (classified.kind !== 'none') {
+          publishMapsError(classified);
         }
         return [] as number[];
       } finally {
@@ -306,8 +330,13 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
         }
         setSvStatus('ready');
       } catch (err: unknown) {
-        if (isQuotaError(err)) {
-          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+        const classified = classifyMapsError(err);
+        if (
+          classified.kind === 'billing' ||
+          classified.kind === 'auth' ||
+          classified.kind === 'quota'
+        ) {
+          publishMapsError(classified);
         }
         setSvStatus('unavailable');
       }
@@ -384,9 +413,11 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
           const addr = place.formattedAddress || `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`;
           await generateCircuitAt(coords, title, addr);
         }
-      } catch (err) {
-        if (isQuotaError(err)) {
-          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+      } catch (err: unknown) {
+        const classified = classifyMapsError(err);
+        if (classified.kind !== 'none') {
+          publishMapsError(classified);
+          setSearchError(classified.message);
         }
       }
     },
@@ -422,10 +453,17 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
           setSearchError('No matching locations returned.');
         }
       } catch (err) {
-        if (isQuotaError(err)) {
-          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+        const classified = classifyMapsError(err);
+        if (classified.kind !== 'none') {
+          publishMapsError(classified);
         }
-        setSearchError('Unable to fetch places right now. You can still click anywhere on the map to build a circuit.');
+        setSearchError(
+          classified.kind === 'billing'
+            ? 'Google Cloud Billing must be enabled on the active Maps project before querying Places.'
+            : classified.kind === 'quota'
+              ? 'Unable to fetch places right now. Please check your network connection or API quota.'
+              : 'Unable to fetch places right now. You can still launch Championship Arenas or saved tracks below.'
+        );
       } finally {
         setIsSearching(false);
       }
@@ -775,14 +813,165 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
         </div>
 
         {(loadingStatus === APILoadingStatus.FAILED ||
-          loadingStatus === APILoadingStatus.AUTH_FAILURE) && (
-          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-zinc-950/95 p-6 text-center">
-            <p className="text-sm font-semibold text-amber-400">
-              Google Maps could not load with the current API key.
-            </p>
-            <p className="text-xs text-zinc-400 mt-1 max-w-md">
-              You can still select and race any Championship Arena from the circuit list on the left.
-            </p>
+          loadingStatus === APILoadingStatus.AUTH_FAILURE ||
+          mapError.kind === 'billing' ||
+          mapError.kind === 'auth' ||
+          mapError.kind === 'quota') && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-zinc-950/96 p-4 sm:p-6 overflow-y-auto">
+            <div className="w-full max-w-xl rounded-xl border border-zinc-800 bg-zinc-900 p-5 sm:p-6 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="p-2.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-400 shrink-0">
+                  {mapError.kind === 'billing' ? (
+                    <CreditCard className="w-5 h-5" />
+                  ) : mapError.kind === 'auth' ||
+                    loadingStatus === APILoadingStatus.AUTH_FAILURE ? (
+                    <KeyRound className="w-5 h-5" />
+                  ) : (
+                    <AlertTriangle className="w-5 h-5" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+                    <span>Google Maps Platform</span>
+                    {mapError.code && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono-tabular text-amber-400">
+                          {mapError.code}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <h3 className="text-base sm:text-lg font-display font-bold text-white mt-0.5">
+                    {mapError.kind === 'billing'
+                      ? 'Google Cloud Billing Required'
+                      : mapError.kind === 'auth' ||
+                          loadingStatus === APILoadingStatus.AUTH_FAILURE
+                        ? 'Google Maps Authorization Failed'
+                        : mapError.kind === 'quota'
+                          ? 'Google Maps API Quota Reached'
+                          : 'Google Maps Could Not Load'}
+                  </h3>
+                  <p className="text-xs sm:text-sm text-zinc-300 mt-1 leading-relaxed">
+                    {mapError.kind === 'billing'
+                      ? 'The Google Cloud project linked to your Maps API key does not have billing enabled yet. Link an active billing account in Google Cloud Console to load satellite maps, Places search, Elevation, and Street View.'
+                      : mapError.kind === 'auth' ||
+                          loadingStatus === APILoadingStatus.AUTH_FAILURE
+                        ? 'The current API key was rejected for this domain or requested service. Confirm that VITE_GOOGLE_MAPS_API_KEY is valid and the required Maps APIs are enabled.'
+                        : mapError.kind === 'quota'
+                          ? 'Unable to load map or route data right now. Please check your network connection or Google Cloud API quota.'
+                          : 'Unable to initialize the Google Maps JavaScript API right now. Check your network connection or retry loading the map.'}
+                  </p>
+                </div>
+              </div>
+
+              {(mapError.kind === 'billing' ||
+                mapError.kind === 'auth' ||
+                loadingStatus === APILoadingStatus.AUTH_FAILURE) && (
+                <div className="pt-3 border-t border-zinc-800 space-y-2.5 text-xs text-zinc-300">
+                  <div className="font-semibold text-zinc-100">
+                    Project Configuration Checklist
+                  </div>
+                  <ol className="space-y-1.5 list-decimal list-inside text-zinc-400">
+                    <li>
+                      Enable Billing on your Google Cloud project in{' '}
+                      <a
+                        href={GMP_BILLING_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-amber-400 hover:text-amber-300 underline inline-flex items-center gap-1"
+                      >
+                        <span>Google Cloud Billing</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                      .
+                    </li>
+                    <li>
+                      Enable <span className="text-zinc-200">Maps JavaScript API</span>,{' '}
+                      <span className="text-zinc-200">Places API (New)</span>,{' '}
+                      <span className="text-zinc-200">Elevation API</span>, and{' '}
+                      <span className="text-zinc-200">Street View</span> under{' '}
+                      <a
+                        href={GMP_CREDENTIALS_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-amber-400 hover:text-amber-300 underline inline-flex items-center gap-1"
+                      >
+                        <span>API Credentials</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                      .
+                    </li>
+                    <li>
+                      Restrict your key by HTTP referrer and enabled APIs per the{' '}
+                      <a
+                        href={GMP_RESTRICTIONS_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-amber-400 hover:text-amber-300 underline inline-flex items-center gap-1"
+                      >
+                        <span>API Key Restrictions Guide</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>{' '}
+                      (see also{' '}
+                      <a
+                        href={GMP_GET_STARTED_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-amber-400 hover:text-amber-300 underline inline-flex items-center gap-1"
+                      >
+                        <span>GMP Get Started</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                      ).
+                    </li>
+                  </ol>
+                </div>
+              )}
+
+              <div className="pt-3 border-t border-zinc-800 flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onRetryMaps}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-display font-bold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                    <span>Retry Google Maps</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenBillingSupport(
+                        mapError.code ??
+                          (mapError.kind === 'billing'
+                            ? 'BillingNotEnabledMapError'
+                            : 'OR_BACR2_59')
+                      )
+                    }
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-amber-300 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <HelpCircle className="w-4 h-4 shrink-0" />
+                    <span>How to Fix Guide</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {BUILTIN_TRACKS.slice(0, 2).map((tr) => (
+                    <button
+                      key={tr.id}
+                      type="button"
+                      onClick={() => onSelectTrack(tr, true)}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-100 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current text-amber-400" />
+                      <span>Fly {tr.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
           </div>
         )}
 
@@ -892,6 +1081,16 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
   );
 };
 
+const MapsLoadingStatusBridge: React.FC<{
+  onStatusChange: (status: APILoadingStatus) => void;
+}> = ({ onStatusChange }) => {
+  const status = useApiLoadingStatus();
+  useEffect(() => {
+    onStatusChange(status);
+  }, [status, onStatusChange]);
+  return null;
+};
+
 export const WorldMapModal: React.FC<WorldMapModalProps> = ({
   activeTrack,
   savedCustomTracks,
@@ -902,30 +1101,142 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
   onSaveCustomTrack,
   onClose,
 }) => {
+  const [mapError, setMapError] = useState<MapsErrorState>(() =>
+    getLatestMapsError()
+  );
+  const [apiLoadingStatus, setApiLoadingStatus] = useState<APILoadingStatus>(
+    () => (MAPS_API_KEY ? APILoadingStatus.LOADING : APILoadingStatus.NOT_LOADED)
+  );
+  const [providerRetryKey, setProviderRetryKey] = useState(0);
+  const [isBillingGuideOpen, setIsBillingGuideOpen] = useState(false);
+  const [billingGuideCode, setBillingGuideCode] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMapError(getLatestMapsError());
+    return subscribeMapsErrors((next) => {
+      setMapError(next);
+    });
+  }, []);
+
+  const handleOpenBillingSupport = useCallback((code?: string | null) => {
+    setBillingGuideCode(code ?? null);
+    setIsBillingGuideOpen(true);
+  }, []);
+
+  const handleRetryMaps = useCallback(() => {
+    clearMapsError();
+    setMapError(EMPTY_MAPS_ERROR);
+    setApiLoadingStatus(
+      MAPS_API_KEY ? APILoadingStatus.LOADING : APILoadingStatus.NOT_LOADED
+    );
+    setProviderRetryKey((k) => k + 1);
+  }, []);
+
+  const headerHealth: {
+    state: 'connecting' | 'ready' | 'billing' | 'error';
+    label: string;
+  } = !MAPS_API_KEY
+    ? { state: 'error', label: 'API Key Not Set' }
+    : mapError.kind === 'billing'
+      ? { state: 'billing', label: 'Billing Action Required' }
+      : mapError.kind === 'quota'
+        ? { state: 'error', label: 'Quota Exceeded' }
+        : mapError.kind === 'auth' ||
+            apiLoadingStatus === APILoadingStatus.AUTH_FAILURE
+          ? { state: 'error', label: 'Authorization Failed' }
+          : mapError.kind === 'network' ||
+              apiLoadingStatus === APILoadingStatus.FAILED
+            ? { state: 'error', label: 'Connection Failed' }
+            : apiLoadingStatus === APILoadingStatus.LOADED
+              ? { state: 'ready', label: 'Ready' }
+              : { state: 'connecting', label: 'Connecting' };
+
   return (
     <div
       data-gp-scope="true"
       className="fixed inset-0 z-30 bg-zinc-950/96 flex flex-col p-3 sm:p-6 safe-inset-container"
     >
       {/* Header */}
-      <div className="flex items-center justify-between gap-4 pb-3 sm:pb-4 border-b border-zinc-800 shrink-0">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4 pb-3 sm:pb-4 border-b border-zinc-800 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={onClose}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-200 transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-2 min-h-[44px] sm:min-h-0 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>Back</span>
           </button>
-          <div>
-            <h2 className="text-lg font-display font-bold text-white">
+          <div className="min-w-0">
+            <h2 className="text-lg font-display font-bold text-white truncate">
               Real-World Google Maps Circuit Builder
             </h2>
-            <p className="text-xs text-zinc-400">
+            <p className="text-xs text-zinc-400 truncate">
               Search any place on Earth, scout at street level, drop race gates, and sample real elevation for 3D flight.
             </p>
           </div>
+        </div>
+
+        {/* Live Google Maps Integration Health Status & Billing Guide Trigger */}
+        <div className="flex items-center gap-3 shrink-0">
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center gap-2 text-xs font-medium whitespace-nowrap shrink-0"
+          >
+            {headerHealth.state === 'connecting' && (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0"
+                />
+                <span className="text-zinc-300">Maps · {headerHealth.label}</span>
+              </>
+            )}
+            {headerHealth.state === 'ready' && (
+              <>
+                <CheckCircle2
+                  aria-hidden="true"
+                  className="w-3.5 h-3.5 text-emerald-400 shrink-0"
+                />
+                <span className="text-emerald-400">Maps · {headerHealth.label}</span>
+              </>
+            )}
+            {headerHealth.state === 'billing' && (
+              <>
+                <AlertTriangle
+                  aria-hidden="true"
+                  className="w-3.5 h-3.5 text-amber-400 shrink-0"
+                />
+                <span className="text-amber-400">{headerHealth.label}</span>
+              </>
+            )}
+            {headerHealth.state === 'error' && (
+              <>
+                <AlertTriangle
+                  aria-hidden="true"
+                  className="w-3.5 h-3.5 text-rose-400 shrink-0"
+                />
+                <span className="text-rose-400">{headerHealth.label}</span>
+              </>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              handleOpenBillingSupport(
+                mapError.code ??
+                  (mapError.kind === 'billing'
+                    ? 'BillingNotEnabledMapError'
+                    : 'OR_BACR2_59')
+              )
+            }
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-zinc-200 hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <HelpCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span>Billing Help</span>
+          </button>
         </div>
       </div>
 
@@ -933,61 +1244,126 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
       <div className="flex-1 flex flex-col pt-4 min-h-0">
         {MAPS_API_KEY ? (
           <APIProvider
+            key={providerRetryKey}
             apiKey={MAPS_API_KEY}
             libraries={['places', 'marker', 'elevation', 'streetView']}
             language="en"
             region="US"
+            onLoad={() => {
+              if (getLatestMapsError().kind === 'network') {
+                clearMapsError();
+              }
+            }}
+            onError={(err) => {
+              const classified = classifyMapsError(err);
+              publishMapsError(
+                classified.kind === 'none'
+                  ? {
+                      kind: 'network',
+                      code: 'LoadError',
+                      message:
+                        'Unable to load the Google Maps JavaScript API right now.',
+                      occurredAt: Date.now(),
+                    }
+                  : classified
+              );
+            }}
           >
+            <MapsLoadingStatusBridge onStatusChange={setApiLoadingStatus} />
             <MapBuilderWorkspace
               activeTrack={activeTrack}
               savedCustomTracks={savedCustomTracks}
               bestTimesByTrack={bestTimesByTrack}
               medalsByTrack={medalsByTrack}
               leaderboardsByTrack={leaderboardsByTrack}
+              mapError={mapError}
+              onRetryMaps={handleRetryMaps}
+              onOpenBillingSupport={handleOpenBillingSupport}
               onSelectTrack={onSelectTrack}
               onSaveCustomTrack={onSaveCustomTrack}
             />
           </APIProvider>
         ) : (
-          <div className="flex-1 grid grid-cols-1 md:grid-cols-3 gap-4 items-start pt-4 overflow-y-auto">
-            {BUILTIN_TRACKS.map((tr) => {
-              const medal = medalsByTrack[tr.id] ?? 'none';
-              return (
-                <div
-                  key={tr.id}
-                  className="p-5 rounded-xl bg-zinc-900 border border-zinc-800 flex flex-col justify-between gap-4"
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs text-amber-400 font-medium">
-                        {tr.locationLabel}
-                      </span>
-                      {medal !== 'none' && (
-                        <span className="text-xs font-semibold text-cyan-400">
-                          {MEDAL_LABELS[medal]} Medal
-                        </span>
-                      )}
-                    </div>
-                    <h3 className="text-lg font-display font-bold text-white mt-1">
-                      {tr.name}
-                    </h3>
-                    <div className="text-xs text-zinc-400 font-mono-tabular mt-2">
-                      {tr.gates.length} Gates · {tr.lapCount} Laps · {tr.parTimeSec}s Par
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onSelectTrack(tr, true)}
-                    className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 text-zinc-950 font-display font-bold text-sm rounded-lg cursor-pointer"
-                  >
-                    Launch Circuit
-                  </button>
+          <div className="flex-1 flex flex-col gap-4 pt-2 overflow-y-auto">
+            <div className="p-4 sm:p-5 rounded-xl bg-zinc-900 border border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-xs font-semibold text-amber-400">
+                  <KeyRound className="w-4 h-4 shrink-0" />
+                  <span>Google Maps API Key Not Configured</span>
                 </div>
-              );
-            })}
+                <p className="text-xs text-zinc-400 max-w-2xl">
+                  Add a billing-enabled <span className="text-zinc-200 font-mono-tabular">VITE_GOOGLE_MAPS_API_KEY</span> to unlock real-world satellite circuit building, Places search, Elevation sampling, and Street View scouting. Championship Arenas below remain ready offline.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleOpenBillingSupport('OR_BACR2_59')}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-lg bg-amber-500 hover:bg-amber-400 text-xs font-display font-bold text-zinc-950 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <HelpCircle className="w-3.5 h-3.5" />
+                  <span>Billing & Setup Guide</span>
+                </button>
+                <a
+                  href={GMP_GET_STARTED_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-semibold text-zinc-100 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <span>Maps Setup Docs</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+              {BUILTIN_TRACKS.map((tr) => {
+                const medal = medalsByTrack[tr.id] ?? 'none';
+                return (
+                  <div
+                    key={tr.id}
+                    className="p-5 rounded-xl bg-zinc-900 border border-zinc-800 flex flex-col justify-between gap-4"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs text-amber-400 font-medium">
+                          {tr.locationLabel}
+                        </span>
+                        {medal !== 'none' && (
+                          <span className="text-xs font-semibold text-cyan-400">
+                            {MEDAL_LABELS[medal]} Medal
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="text-lg font-display font-bold text-white mt-1">
+                        {tr.name}
+                      </h3>
+                      <div className="text-xs text-zinc-400 font-mono-tabular mt-2">
+                        {tr.gates.length} Gates · {tr.lapCount} Laps · {tr.parTimeSec}s Par
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onSelectTrack(tr, true)}
+                      className="w-full py-2.5 min-h-[44px] bg-amber-500 hover:bg-amber-400 text-zinc-950 font-display font-bold text-sm rounded-lg cursor-pointer"
+                    >
+                      Launch Circuit
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>
+
+      {isBillingGuideOpen && (
+        <BillingSupportModal
+          initialCode={billingGuideCode}
+          onRetryMaps={MAPS_API_KEY ? handleRetryMaps : undefined}
+          onClose={() => setIsBillingGuideOpen(false)}
+        />
+      )}
     </div>
   );
 };

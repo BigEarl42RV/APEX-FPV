@@ -42,6 +42,7 @@ interface PauseModalProps {
   stickMode: StickMode;
   hudDensity: HudDensityMode;
   touchSticksMode: TouchSticksMode;
+  showPidLatencyHud: boolean;
   graphicsQuality: GraphicsQuality;
   muted: boolean;
   gamepadConnected: boolean;
@@ -52,6 +53,7 @@ interface PauseModalProps {
   onChangeStickMode: (s: StickMode) => void;
   onChangeHudDensity: (h: HudDensityMode) => void;
   onChangeTouchSticksMode: (t: TouchSticksMode) => void;
+  onTogglePidLatencyHud: (show: boolean) => void;
   onChangeGraphicsQuality: (q: GraphicsQuality) => void;
   onOpenGamepadConfig: () => void;
   onToggleMute: () => void;
@@ -68,6 +70,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   stickMode,
   hudDensity,
   touchSticksMode,
+  showPidLatencyHud,
   graphicsQuality,
   muted,
   gamepadConnected,
@@ -78,6 +81,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onChangeStickMode,
   onChangeHudDensity,
   onChangeTouchSticksMode,
+  onTogglePidLatencyHud,
   onChangeGraphicsQuality,
   onOpenGamepadConfig,
   onToggleMute,
@@ -238,6 +242,26 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                   </button>
                 ))}
               </div>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 pt-0.5">
+            <span className="text-xs text-zinc-400">PID Latency HUD</span>
+            <div className="grid grid-cols-2 gap-1 bg-zinc-900 p-1 rounded-lg border border-zinc-800 w-36">
+              {([true, false] as const).map((val) => (
+                <button
+                  key={String(val)}
+                  type="button"
+                  onClick={() => onTogglePidLatencyHud(val)}
+                  className={`py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
+                    showPidLatencyHud === val
+                      ? 'bg-emerald-500 text-zinc-950'
+                      : 'text-zinc-300 hover:text-white'
+                  }`}
+                >
+                  {val ? 'Show' : 'Hide'}
+                </button>
+              ))}
             </div>
           </div>
         </div>
@@ -496,6 +520,16 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
                           </div>
                           <div className="text-[11px] text-zinc-400 flex flex-wrap items-center gap-2">
                             {ms.badgeName && <span>Crest: {ms.badgeName}</span>}
+                            {ms.canopySkinName && (
+                              <span className="text-emerald-400 font-medium">
+                                Skin: {ms.canopySkinName}
+                              </span>
+                            )}
+                            {ms.ledAccentName && (
+                              <span className="text-amber-300 font-medium">
+                                LED: {ms.ledAccentName}
+                              </span>
+                            )}
                             {ms.prototypePartName && (
                               <span className="inline-flex items-center gap-1 text-cyan-400 font-medium">
                                 <Cpu className="w-3 h-3 shrink-0" />

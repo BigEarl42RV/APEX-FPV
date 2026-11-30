@@ -17,6 +17,7 @@ interface FpvOsdHudProps {
   gateFlash: boolean;
   software: SoftwareLoadout;
   hudDensity: HudDensityMode;
+  showPidLatencyHud?: boolean;
   activeLeagueSession: ActiveLeagueSession | null;
   multiplayerRoom?: RoomStateSnapshot | null;
   multiplayerPlayerId?: string | null;
@@ -38,6 +39,7 @@ export const FpvOsdHud: React.FC<FpvOsdHudProps> = ({
   gateFlash,
   software,
   hudDensity,
+  showPidLatencyHud = true,
   activeLeagueSession,
   multiplayerRoom = null,
   multiplayerPlayerId = null,
@@ -66,6 +68,19 @@ export const FpvOsdHud: React.FC<FpvOsdHudProps> = ({
   const radarY = 50 - Math.cos(radarRad) * 34;
 
   const isPure = hudDensity === 'pure';
+  const pidLatencyMs = telemetry.pidLatencyMs ?? 0;
+  const pidJitterMs = telemetry.pidJitterMs ?? 0;
+  const pidPeakOrVal = Math.max(pidLatencyMs, pidJitterMs);
+  const pidState =
+    pidPeakOrVal > 0.35 ? 'JITTER' : pidPeakOrVal > 0.08 ? 'WARN' : 'OK';
+  const pidStateClass =
+    pidState === 'JITTER'
+      ? 'text-rose-400'
+      : pidState === 'WARN'
+        ? 'text-amber-300'
+        : 'text-emerald-400';
+  const pidFormattedMs =
+    pidLatencyMs < 1 ? pidLatencyMs.toFixed(3) : pidLatencyMs.toFixed(2);
   const localMp =
     multiplayerRoom && multiplayerPlayerId
       ? multiplayerRoom.participants.find((p) => p.id === multiplayerPlayerId) ?? null
@@ -357,23 +372,38 @@ export const FpvOsdHud: React.FC<FpvOsdHudProps> = ({
               </span>
             </div>
 
-            <div className="text-[10px] font-medium text-zinc-300/90 truncate max-w-[230px] ml-auto">
-              {multiplayerRoom ? (
-                <span className="text-amber-300 font-semibold">
-                  {multiplayerRoom.roomCode} · {track.name}
-                </span>
-              ) : activeLeagueSession ? (
-                <span className="text-amber-300 font-semibold">
-                  R{activeLeagueSession.roundNumber}{' '}
-                  {activeLeagueSession.stage === 'qualifier'
-                    ? 'Qualifier'
-                    : 'Main Event Final'}
-                  {' · '}
-                  {track.name}
-                </span>
-              ) : (
-                track.name
+            <div className="flex items-center justify-end gap-2 text-[10px] font-medium text-zinc-300/90 ml-auto">
+              {showPidLatencyHud && (
+                <>
+                  <span
+                    className={`font-mono-tabular font-semibold whitespace-nowrap ${pidStateClass}`}
+                    title={`PID Loop: ${pidLatencyMs.toFixed(3)}ms avg · +${pidJitterMs.toFixed(3)}ms rolling jitter`}
+                  >
+                    PID {pidFormattedMs}ms · {pidState}
+                  </span>
+                  <span aria-hidden="true" className="text-zinc-600">
+                    ·
+                  </span>
+                </>
               )}
+              <span className="truncate max-w-[180px]">
+                {multiplayerRoom ? (
+                  <span className="text-amber-300 font-semibold">
+                    {multiplayerRoom.roomCode} · {track.name}
+                  </span>
+                ) : activeLeagueSession ? (
+                  <span className="text-amber-300 font-semibold">
+                    R{activeLeagueSession.roundNumber}{' '}
+                    {activeLeagueSession.stage === 'qualifier'
+                      ? 'Qualifier'
+                      : 'Main Event Final'}
+                    {' · '}
+                    {track.name}
+                  </span>
+                ) : (
+                  track.name
+                )}
+              </span>
             </div>
 
             {/* Compact 2-line Multiplayer Combat/Tag Feed */}

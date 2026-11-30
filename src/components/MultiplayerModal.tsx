@@ -24,6 +24,7 @@ import {
   MODE_DESCRIPTIONS,
   MODE_PRESETS,
 } from '../data/multiplayerPresets';
+import { getBadgeById, getCanopySkinById } from '../data/career';
 import { PilotBadgeEmblem } from './PilotBadgeEmblem';
 import type { TrackDef } from '../types/game';
 import type {
@@ -269,6 +270,11 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
                         locked={!m.equippedBadgeId}
                       />
                       <span>{m.callsign}</span>
+                      {m.rankTitle && (
+                        <span className="text-[10px] text-cyan-400">
+                          · {m.rankTitle}
+                        </span>
+                      )}
                       {m.isLeader && (
                         <span className="text-[10px] text-amber-400 font-mono-tabular">
                           (Lead)
@@ -1026,17 +1032,26 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
                                       />
                                     )}
                                     <div className="min-w-0">
-                                      <div className="font-semibold text-white truncate">
-                                        {m.callsign}
+                                      <div className="font-semibold text-white truncate flex items-center gap-1.5">
+                                        <span>{m.callsign}</span>
+                                        {!m.isBot && (
+                                          <span
+                                            className="w-2 h-2 rounded-sm border border-zinc-700 shrink-0"
+                                            style={{ backgroundColor: m.ledColor }}
+                                            title={`Drone Accent: ${getCanopySkinById(m.canopySkinId).name}`}
+                                          />
+                                        )}
                                       </div>
-                                      <div className="text-[10px] text-zinc-400 font-mono-tabular">
+                                      <div className="text-[10px] text-zinc-400 font-mono-tabular truncate">
                                         {m.isBot
                                           ? `AI Wingman (${m.botSkill ?? 'pro'})`
-                                          : m.isHost
-                                            ? 'Room Host'
-                                            : m.ready
-                                              ? 'Ready'
-                                              : 'Staging'}
+                                          : `${m.rankTitle ?? 'Cadet Pilot'}${
+                                              m.equippedBadgeId
+                                                ? ` · ${getBadgeById(m.equippedBadgeId)?.name ?? ''}`
+                                                : ''
+                                            } · ${getCanopySkinById(m.canopySkinId).name}${
+                                              m.isHost ? ' · Host' : ''
+                                            }`}
                                       </div>
                                     </div>
                                   </div>
@@ -1090,9 +1105,23 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
                                   locked={!m.equippedBadgeId}
                                 />
                               )}
-                              <span className="font-semibold text-white truncate">
-                                {m.callsign}
-                              </span>
+                              <div className="min-w-0">
+                                <div className="font-semibold text-white truncate flex items-center gap-1.5">
+                                  <span>{m.callsign}</span>
+                                  {!m.isBot && (
+                                    <span
+                                      className="w-2 h-2 rounded-sm border border-zinc-700 shrink-0"
+                                      style={{ backgroundColor: m.ledColor }}
+                                      title={`Drone Accent: ${getCanopySkinById(m.canopySkinId).name}`}
+                                    />
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-zinc-400 truncate">
+                                  {m.isBot
+                                    ? `AI Wingman (${m.botSkill ?? 'pro'})`
+                                    : `${m.rankTitle ?? 'Cadet Pilot'} · ${getCanopySkinById(m.canopySkinId).name}`}
+                                </div>
+                              </div>
                             </div>
                             {isRoomHost && m.isBot ? (
                               <button

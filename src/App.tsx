@@ -49,7 +49,7 @@ import { mpClient, type MultiplayerClientState } from './engine/multiplayerClien
 import { TitleOverlay } from './components/TitleOverlay';
 import { TouchController } from './components/TouchController';
 import { FpvOsdHud } from './components/FpvOsdHud';
-import { GarageModal } from './components/GarageModal';
+import { GarageModal, type GarageTab } from './components/GarageModal';
 import { PauseModal, ResultsModal } from './components/PauseResultsModal';
 import { WorldMapModal } from './components/WorldMapModal';
 import { GamepadConfigModal } from './components/GamepadConfigModal';
@@ -61,12 +61,23 @@ import {
   LegalOwnershipModal,
   UnauthorizedMirrorGate,
 } from './components/LegalOwnershipModal';
-import { ConsolePromptBar, OfflineIndicator } from './components/PWAAndDeviceUI';
-import { evaluateCareerProgression, normalizePilotProfile } from './data/career';
+import {
+  ConsolePromptBar,
+  OfflineIndicator,
+  PWAStatusPrompts,
+} from './components/PWAAndDeviceUI';
+import { useOfflineSW } from './hooks/usePWAInstall';
+import { loadCachedCustomTracks } from './utils/offlineTrackCache';
+import {
+  evaluateCareerProgression,
+  getPilotRankInfo,
+  normalizePilotProfile,
+} from './data/career';
 import { useDevicePosture } from './hooks/useDevicePosture';
 import { useGamepadMenuNav } from './hooks/useGamepadMenuNav';
 import type {
   ActiveLeagueSession,
+  CanopySkinId,
   CareerBadgeId,
   CareerMedalTier,
   CircuitLeaderboardEntry,
@@ -74,6 +85,7 @@ import type {
   CustomDronePartsSelection,
   DroneCustomization,
   DroneFrameId,
+  DroneLedAccentId,
   FirmwareLevel,
   FlightMode,
   GamepadConfig,
@@ -117,8 +129,13 @@ const INITIAL_PILOT: PilotProfile = {
   totalFlightSeconds: 0,
   totalDistanceKm: 0,
   peakSpeedKmh: 0,
+  bestCleanLapStreak: 0,
+  currentCleanLapStreak: 0,
+  multiplayerWins: 0,
   unlockedMilestoneIds: [],
   unlockedBadgeIds: [],
+  unlockedCanopySkinIds: ['factory-satin'],
+  unlockedLedAccentIds: ['solar-amber', 'cyan-vector'],
   equippedBadgeId: null,
 };
 
@@ -150,6 +167,8 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
   armed: true,
   crashed: false,
   countdownSec: 3,
+  pidLatencyMs: 0,
+  pidJitterMs: 0,
 };
 
 function loadFromStorage<T>(key: string, fallback: T): T {
@@ -219,7 +238,6 @@ export default function App() {
   const [gateFlash, setGateFlash] = useState(false);
   const [raceResults, setRaceResults] = useState<RaceResultSummary | null>(null);
   const [muted, setMuted] = useState(false);
-  const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [gamepadStatus, setGamepadStatus] = useState<{ connected: boolean; id: string }>({
     connected: false,
     id: '',
@@ -230,6 +248,7 @@ export default function App() {
   const [isLeagueModalOpen, setIsLeagueModalOpen] = useState(false);
   const [isCareerModalOpen, setIsCareerModalOpen] = useState(false);
   const [isMultiplayerModalOpen, setIsMultiplayerModalOpen] = useState(false);
+  const [garageInitialTab, setGarageInitialTab] = useState<GarageTab>('build');
   const [mpState, setMpState] = useState<MultiplayerClientState>(() => mpClient.state);
   const [mpCreditsAwarded, setMpCreditsAwarded] = useState(0);
   const mpFireTriggerRef = useRef<(() => void) | null>(null);
@@ -261,6 +280,7 @@ export default function App() {
   const [benchDraftCustom, setBenchDraftCustom] = useState<DroneCustomization>(() => ({
     frameColor: '#27272a',
     frameFinish: 'matte',
+    canopySkinId: 'factory-satin',
     ...initialCustomSlot.customization,
   }));
   const [benchDraftName, setBenchDraftName] = useState<string>(
@@ -287,12 +307,6 @@ export default function App() {
     return () => window.removeEventListener('pointerdown', unlockOnce);
   }, []);
 
-  useEffect(() => {
-    const onQuota = () => setQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', onQuota);
-    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
-  }, []);
-
   // Persist local player state
   useEffect(() => {
     try {
@@ -317,6 +331,26 @@ export default function App() {
       // Ignore
     }
   }, [savedCustomTracks]);
+
+  // Hydrate saved custom tracks from Cache API if localStorage was cleared offline
+  useEffect(() => {
+    if (savedCustomTracks.length > 0) return;
+    let active = true;
+    void loadCachedCustomTracks().then((cached) => {
+      if (active && cached.length > 0) {
+        setSavedCustomTracks(cached);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const tracksToCache = useMemo(
+    () => [...BUILTIN_TRACKS, ...savedCustomTracks],
+    [savedCustomTracks]
+  );
+  const offlineSW = useOfflineSW(tracksToCache);
 
   useEffect(() => {
     try {
@@ -385,6 +419,7 @@ export default function App() {
   const graphicsQuality: GraphicsQuality = garage.graphicsQuality ?? 'ultra';
   const hudDensity: HudDensityMode = garage.hudDensity ?? 'minimal';
   const touchSticksMode: TouchSticksMode = garage.touchSticksMode ?? 'auto';
+  const showPidLatencyHud: boolean = garage.showPidLatencyHud ?? true;
   const activeFirmwareSpec =
     FIRMWARE_CATALOG[activeSoftware.firmwareLevel] ?? FIRMWARE_CATALOG[0];
 
@@ -609,6 +644,11 @@ export default function App() {
     };
   }, []);
 
+  const activeRankTitle = useMemo(
+    () => getPilotRankInfo(pilotProfile).rankTitle,
+    [pilotProfile]
+  );
+
   useEffect(() => {
     if (mpState.status === 'connected') {
       mpClient.updateIdentity({
@@ -616,16 +656,20 @@ export default function App() {
         frameId: garage.selectedFrame,
         ledColor: activeCustom.ledColor,
         canopyColor: activeCustom.canopyColor,
+        canopySkinId: activeCustom.canopySkinId ?? 'factory-satin',
         equippedBadgeId: pilotProfile.equippedBadgeId ?? null,
+        rankTitle: activeRankTitle,
       });
     }
   }, [
     mpState.status,
     pilotProfile.callsign,
     pilotProfile.equippedBadgeId,
+    activeRankTitle,
     garage.selectedFrame,
     activeCustom.ledColor,
     activeCustom.canopyColor,
+    activeCustom.canopySkinId,
   ]);
 
   useEffect(() => {
@@ -681,15 +725,17 @@ export default function App() {
 
     if (nextStatus === 'results' && prevStatus !== 'results') {
       const me = room.participants.find((p) => p.id === mpState.playerId);
-      const won =
+      const won = Boolean(
         room.winnerPlayerId === mpState.playerId ||
-        (room.rules.teamMode === 'teams' && me && me.team === room.winnerTeam);
+          (room.rules.teamMode === 'teams' && me && me.team === room.winnerTeam)
+      );
       const payout = won ? 340 : 180;
       setMpCreditsAwarded(payout);
-      setGarage((prev) => ({ ...prev, credits: prev.credits + payout }));
       const nextPilot: PilotProfile = {
         ...pilotProfileRef.current,
         racesCompleted: pilotProfileRef.current.racesCompleted + 1,
+        multiplayerWins:
+          (pilotProfileRef.current.multiplayerWins ?? 0) + (won ? 1 : 0),
       };
       const careerEval = evaluateCareerProgression(
         nextPilot,
@@ -698,6 +744,19 @@ export default function App() {
       );
       pilotProfileRef.current = careerEval.nextPilot;
       setPilotProfile(careerEval.nextPilot);
+      setGarage((prev) => ({
+        ...prev,
+        credits: prev.credits + payout + careerEval.totalRewardCredits,
+        unlockedPartIds:
+          careerEval.newlyUnlockedPrototypePartIds.length > 0
+            ? Array.from(
+                new Set([
+                  ...(prev.unlockedPartIds ?? []),
+                  ...careerEval.newlyUnlockedPrototypePartIds,
+                ])
+              )
+            : prev.unlockedPartIds,
+      }));
       setScreenMode('title');
     }
 
@@ -834,6 +893,10 @@ export default function App() {
     setGarage((prev) => ({ ...prev, touchSticksMode: t }));
   };
 
+  const handleTogglePidLatencyHud = (show: boolean) => {
+    setGarage((prev) => ({ ...prev, showPidLatencyHud: show }));
+  };
+
   const handleQuickSwitchCam = useCallback(() => {
     setGarage((prev) => ({
       ...prev,
@@ -868,6 +931,60 @@ export default function App() {
       if (!(prev.unlockedBadgeIds ?? []).includes(badgeId)) return prev;
       return { ...prev, equippedBadgeId: badgeId };
     });
+  }, []);
+
+  const handleEquipCanopySkin = useCallback((skinId: CanopySkinId) => {
+    setGarage((prev) => {
+      if (prev.activeCustomBuildId) {
+        const nextBuilds = (prev.customBuilds ?? []).map((b) =>
+          b.id === prev.activeCustomBuildId
+            ? {
+                ...b,
+                customization: { ...b.customization, canopySkinId: skinId },
+              }
+            : b
+        );
+        return { ...prev, customBuilds: nextBuilds };
+      }
+      return {
+        ...prev,
+        customizationByFrame: {
+          ...prev.customizationByFrame,
+          [prev.selectedFrame]: {
+            ...prev.customizationByFrame[prev.selectedFrame],
+            canopySkinId: skinId,
+          },
+        },
+      };
+    });
+    setBenchDraftCustom((prev) => ({ ...prev, canopySkinId: skinId }));
+  }, []);
+
+  const handleEquipLedAccent = useCallback((hex: string) => {
+    setGarage((prev) => {
+      if (prev.activeCustomBuildId) {
+        const nextBuilds = (prev.customBuilds ?? []).map((b) =>
+          b.id === prev.activeCustomBuildId
+            ? {
+                ...b,
+                customization: { ...b.customization, ledColor: hex },
+              }
+            : b
+        );
+        return { ...prev, customBuilds: nextBuilds };
+      }
+      return {
+        ...prev,
+        customizationByFrame: {
+          ...prev.customizationByFrame,
+          [prev.selectedFrame]: {
+            ...prev.customizationByFrame[prev.selectedFrame],
+            ledColor: hex,
+          },
+        },
+      };
+    });
+    setBenchDraftCustom((prev) => ({ ...prev, ledColor: hex }));
   }, []);
 
   const handleFlightSessionAccumulate = useCallback(
@@ -920,6 +1037,10 @@ export default function App() {
       bestLapMs: number;
       lapTimesMs: number[];
       cleanGates: number;
+      cleanLapsCompleted: number;
+      bestCleanLapStreakInRun: number;
+      endedCleanStreak: number;
+      hadImpactInRun: boolean;
       maxSpeedKmh: number;
       flightDurationSec: number;
       distanceKm: number;
@@ -1057,8 +1178,17 @@ export default function App() {
         });
       }
 
-      // Evaluate Pilot Career Lifetime Milestones, Badges & Prototype Part Unlocks
+      // Evaluate Pilot Career Lifetime Milestones, Badges, Skins & Prototype Part Unlocks
       const prevPilot = pilotProfileRef.current;
+      const nextCurrentCleanStreak = summary.hadImpactInRun
+        ? summary.endedCleanStreak
+        : (prevPilot.currentCleanLapStreak ?? 0) + summary.cleanLapsCompleted;
+      const nextBestCleanStreak = Math.max(
+        prevPilot.bestCleanLapStreak ?? 0,
+        summary.bestCleanLapStreakInRun,
+        nextCurrentCleanStreak
+      );
+
       const nextPilotInput: PilotProfile = {
         ...prevPilot,
         racesCompleted: prevPilot.racesCompleted + 1,
@@ -1070,6 +1200,8 @@ export default function App() {
           ((prevPilot.totalDistanceKm ?? 0) + summary.distanceKm).toFixed(3)
         ),
         peakSpeedKmh: Math.max(prevPilot.peakSpeedKmh ?? 0, summary.maxSpeedKmh),
+        currentCleanLapStreak: nextCurrentCleanStreak,
+        bestCleanLapStreak: nextBestCleanStreak,
       };
       const careerEval = evaluateCareerProgression(
         nextPilotInput,
@@ -1113,6 +1245,8 @@ export default function App() {
         maxSpeedKmh: summary.maxSpeedKmh,
         isNewRecord,
         cleanGates: summary.cleanGates,
+        cleanLapsCompleted: summary.cleanLapsCompleted,
+        bestCleanLapStreakInRun: summary.bestCleanLapStreakInRun,
         totalGatesCount: activeTrack.gates.length * activeTrack.lapCount,
         leagueOutcome,
         newlyUnlockedMilestones: careerEval.newlyUnlockedMilestones,
@@ -1576,16 +1710,20 @@ export default function App() {
       frameId: garage.selectedFrame,
       ledColor: activeCustom.ledColor,
       canopyColor: activeCustom.canopyColor,
+      canopySkinId: activeCustom.canopySkinId ?? 'factory-satin',
       equippedBadgeId: pilotProfile.equippedBadgeId ?? null,
+      rankTitle: activeRankTitle,
     });
     mpClient.refreshRooms();
     setIsMultiplayerModalOpen(true);
   }, [
     pilotProfile.callsign,
     pilotProfile.equippedBadgeId,
+    activeRankTitle,
     garage.selectedFrame,
     activeCustom.ledColor,
     activeCustom.canopyColor,
+    activeCustom.canopySkinId,
   ]);
 
   const activeMpRoom =
@@ -1638,24 +1776,6 @@ export default function App() {
 
   return (
     <div className="relative w-screen h-dvh overflow-hidden bg-zinc-950">
-      {/* Case A Demo Key Quota Exceeded Non-Intrusive Top Banner */}
-      {quotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline font-semibold text-amber-950 hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
-          </span>
-        </div>
-      )}
-
       {/* Isolated 60fps Three.js WebGL Viewport */}
       <FpvViewport
         screenMode={screenMode}
@@ -1678,6 +1798,7 @@ export default function App() {
           activeSoftware.unlockedHudModules.includes('racingLine3d') &&
           activeSoftware.enabledHudModules.racingLine3d
         }
+        showPidLatencyHud={showPidLatencyHud}
         propwashDamping={activeFirmwareSpec.propwashDamping}
         activeGhost={activeGhost}
         multiplayer={mpViewportConfig}
@@ -1700,6 +1821,7 @@ export default function App() {
           rigName={activeRigName}
           isCustomBuild={Boolean(activeCustomBuild)}
           stats={activeStats}
+          activeCustom={activeCustom}
           activeTrack={activeTrack}
           credits={garage.credits}
           bestTimeMs={bestTimesByTrack[activeTrack.id] ?? null}
@@ -1718,6 +1840,7 @@ export default function App() {
           onOpenLeague={() => setIsLeagueModalOpen(true)}
           onOpenCareer={() => setIsCareerModalOpen(true)}
           onOpenGarage={() => {
+            setGarageInitialTab('build');
             setPreviousScreen('title');
             setScreenMode('garage');
           }}
@@ -1739,6 +1862,7 @@ export default function App() {
             gateFlash={gateFlash}
             software={activeSoftware}
             hudDensity={hudDensity}
+            showPidLatencyHud={showPidLatencyHud}
             activeLeagueSession={activeLeagueSession}
             multiplayerRoom={activeMpRoom}
             multiplayerPlayerId={mpState.playerId}
@@ -1776,6 +1900,9 @@ export default function App() {
       {screenMode === 'garage' && (
         <GarageModal
           garage={garage}
+          initialTab={garageInitialTab}
+          unlockedCanopySkinIds={pilotProfile.unlockedCanopySkinIds}
+          unlockedLedAccentIds={pilotProfile.unlockedLedAccentIds}
           activeRigName={activeRigName}
           activeRigClass={activeRigClass}
           activeRigStats={activeStats}
@@ -1843,6 +1970,7 @@ export default function App() {
           stickMode={garage.stickMode}
           hudDensity={hudDensity}
           touchSticksMode={touchSticksMode}
+          showPidLatencyHud={showPidLatencyHud}
           graphicsQuality={graphicsQuality}
           muted={muted}
           gamepadConnected={gamepadStatus.connected}
@@ -1853,10 +1981,12 @@ export default function App() {
           onChangeStickMode={handleChangeStickMode}
           onChangeHudDensity={handleChangeHudDensity}
           onChangeTouchSticksMode={handleChangeTouchSticksMode}
+          onTogglePidLatencyHud={handleTogglePidLatencyHud}
           onChangeGraphicsQuality={handleChangeGraphicsQuality}
           onOpenGamepadConfig={() => setIsGamepadModalOpen(true)}
           onToggleMute={handleToggleMute}
           onOpenGarage={() => {
+            setGarageInitialTab('build');
             setPreviousScreen('paused');
             setScreenMode('garage');
           }}
@@ -1891,6 +2021,7 @@ export default function App() {
             setIsLeagueModalOpen(true);
           }}
           onOpenGarage={() => {
+            setGarageInitialTab('build');
             setPreviousScreen('results');
             setScreenMode('garage');
           }}
@@ -1926,9 +2057,23 @@ export default function App() {
           medalsByTrack={medalsByTrack}
           leagueSeason={leagueSeason}
           unlockedPartIds={garage.unlockedPartIds ?? []}
+          activeRigName={activeRigName}
+          activeCustom={activeCustom}
+          credits={garage.credits}
           onEquipBadge={handleEquipBadge}
+          onEquipCanopySkin={handleEquipCanopySkin}
+          onEquipLedAccent={handleEquipLedAccent}
           onOpenBuildBench={() => {
             setIsCareerModalOpen(false);
+            setGarageInitialTab('build');
+            if (screenMode !== 'garage') {
+              setPreviousScreen(screenMode === 'results' ? 'results' : 'title');
+              setScreenMode('garage');
+            }
+          }}
+          onOpenHangarLivery={() => {
+            setIsCareerModalOpen(false);
+            setGarageInitialTab('livery');
             if (screenMode !== 'garage') {
               setPreviousScreen(screenMode === 'results' ? 'results' : 'title');
               setScreenMode('garage');
@@ -2004,8 +2149,17 @@ export default function App() {
         />
       )}
 
-      {/* Offline Status & Console Controller Prompt Bar */}
-      <OfflineIndicator />
+      {/* Offline Status, SW Update Prompt & Console Controller Prompt Bar */}
+      <OfflineIndicator cachedTrackCount={offlineSW.cachedTrackCount} />
+      <PWAStatusPrompts
+        offlineReady={offlineSW.offlineReady}
+        needRefresh={offlineSW.needRefresh}
+        cachedTrackCount={offlineSW.cachedTrackCount}
+        suppressDuringFlight={screenMode === 'playing'}
+        onApplyUpdate={offlineSW.applyUpdate}
+        onDismissOfflineReady={offlineSW.dismissOfflineReady}
+        onDismissUpdate={offlineSW.dismissUpdate}
+      />
       {screenMode !== 'playing' && (
         <ConsolePromptBar
           gamepadConnected={gamepadStatus.connected}

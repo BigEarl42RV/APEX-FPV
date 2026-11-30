@@ -52,9 +52,24 @@ export interface DroneFrameSpec {
 
 export type FrameFinish = 'matte' | 'gloss' | 'metallic';
 
+export type CanopySkinId =
+  | 'factory-satin'
+  | 'millennium-carbon'
+  | 'apex-stripe'
+  | 'telemetry-vector'
+  | 'champion-chrome';
+
+export type DroneLedAccentId =
+  | 'solar-amber'
+  | 'cyan-vector'
+  | 'streak-emerald'
+  | 'victor-crimson'
+  | 'champion-gold';
+
 export interface DroneCustomization {
   frameColor?: string;
   frameFinish?: FrameFinish;
+  canopySkinId?: CanopySkinId;
   canopyColor: string;
   armAccentColor: string;
   propColor: string;
@@ -127,10 +142,15 @@ export type CareerBadgeId =
   | 'endurance-ace'
   | 'mach-pilot'
   | 'medal-collector'
-  | 'league-champion';
+  | 'league-champion'
+  | 'streak-specialist'
+  | 'arena-victor'
+  | 'arena-legend';
 
 export type CareerMilestoneCategory =
   | 'gates'
+  | 'streaks'
+  | 'multiplayer'
   | 'flight_time'
   | 'speed'
   | 'mastery'
@@ -138,12 +158,35 @@ export type CareerMilestoneCategory =
 
 export type CareerMilestoneMetric =
   | 'totalCleanGates'
+  | 'bestCleanLapStreak'
+  | 'multiplayerWins'
   | 'totalFlightSeconds'
   | 'racesCompleted'
   | 'peakSpeedKmh'
   | 'totalDistanceKm'
   | 'goldOrAceMedals'
   | 'leagueChampionships';
+
+export interface CanopySkinDef {
+  id: CanopySkinId;
+  name: string;
+  tagline: string;
+  description: string;
+  finishLabel: string;
+  previewPrimaryHex: string;
+  previewSecondaryHex: string;
+  unlockHint: string;
+  milestoneId?: string;
+}
+
+export interface DroneLedAccentDef {
+  id: DroneLedAccentId;
+  name: string;
+  hex: string;
+  description: string;
+  unlockHint: string;
+  milestoneId?: string;
+}
 
 export interface CareerBadgeDef {
   id: CareerBadgeId;
@@ -163,6 +206,10 @@ export interface CareerMilestoneDef {
   targetValue: number;
   unitLabel: string;
   badgeId?: CareerBadgeId;
+  canopySkinId?: CanopySkinId;
+  canopySkinName?: string;
+  ledAccentId?: DroneLedAccentId;
+  ledAccentName?: string;
   prototypePartId?: string;
   prototypePartName?: string;
   rewardCredits: number;
@@ -173,6 +220,10 @@ export interface UnlockedMilestoneSummary {
   title: string;
   badgeId?: CareerBadgeId;
   badgeName?: string;
+  canopySkinId?: CanopySkinId;
+  canopySkinName?: string;
+  ledAccentId?: DroneLedAccentId;
+  ledAccentName?: string;
   prototypePartId?: string;
   prototypePartName?: string;
   rewardCredits: number;
@@ -182,11 +233,16 @@ export interface PilotProfile {
   callsign: string;
   racesCompleted: number;
   totalCleanGates: number;
+  bestCleanLapStreak?: number;
+  currentCleanLapStreak?: number;
+  multiplayerWins?: number;
   totalFlightSeconds?: number;
   totalDistanceKm?: number;
   peakSpeedKmh?: number;
   unlockedMilestoneIds?: string[];
   unlockedBadgeIds?: CareerBadgeId[];
+  unlockedCanopySkinIds?: CanopySkinId[];
+  unlockedLedAccentIds?: DroneLedAccentId[];
   equippedBadgeId?: CareerBadgeId | null;
 }
 
@@ -415,6 +471,7 @@ export interface PlayerGarageState {
   activeCustomBuildId?: string | null;
   hudDensity?: HudDensityMode;
   touchSticksMode?: TouchSticksMode;
+  showPidLatencyHud?: boolean;
 }
 
 export interface StickInputs {
@@ -491,6 +548,8 @@ export interface TelemetrySnapshot {
   armed: boolean;
   crashed: boolean;
   countdownSec: number;
+  pidLatencyMs: number;
+  pidJitterMs: number;
 }
 
 export interface RaceResultSummary {
@@ -512,6 +571,8 @@ export interface RaceResultSummary {
   isNewRecord: boolean;
   cleanGates: number;
   totalGatesCount: number;
+  cleanLapsCompleted?: number;
+  bestCleanLapStreakInRun?: number;
   leagueOutcome?: LeagueOutcomeSummary;
   newlyUnlockedMilestones?: UnlockedMilestoneSummary[];
 }

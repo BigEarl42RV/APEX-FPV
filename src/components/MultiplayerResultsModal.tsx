@@ -2,6 +2,7 @@
 import React from 'react';
 import { Award, Bot, Home, RotateCcw, Trophy } from 'lucide-react';
 import { MODE_DESCRIPTIONS } from '../data/multiplayerPresets';
+import { getBadgeById, getCanopySkinById } from '../data/career';
 import { PilotBadgeEmblem } from './PilotBadgeEmblem';
 import type { RoomStateSnapshot } from '../types/multiplayer';
 import { formatRaceTime } from './FpvOsdHud';
@@ -125,10 +126,29 @@ export const MultiplayerResultsModal: React.FC<MultiplayerResultsModalProps> = (
                               locked={!p.equippedBadgeId}
                             />
                           )}
-                          <span className="font-semibold text-white">
-                            {p.callsign}
-                            {isMe ? ' (You)' : ''}
-                          </span>
+                          <div className="min-w-0">
+                            <div className="font-semibold text-white flex items-center gap-1.5">
+                              <span>
+                                {p.callsign}
+                                {isMe ? ' (You)' : ''}
+                              </span>
+                              {!p.isBot && (
+                                <span
+                                  className="w-2 h-2 rounded-sm border border-zinc-700 shrink-0"
+                                  style={{ backgroundColor: p.ledColor }}
+                                />
+                              )}
+                            </div>
+                            <div className="text-[10px] text-zinc-400">
+                              {p.isBot
+                                ? `AI Wingman (${p.botSkill ?? 'pro'})`
+                                : `${p.rankTitle ?? 'Cadet Pilot'}${
+                                    p.equippedBadgeId
+                                      ? ` · ${getBadgeById(p.equippedBadgeId)?.name ?? ''}`
+                                      : ''
+                                  } · ${getCanopySkinById(p.canopySkinId).name}`}
+                            </div>
+                          </div>
                         </div>
                       </td>
                       <td className="px-3 py-2.5 font-semibold uppercase text-[11px]">

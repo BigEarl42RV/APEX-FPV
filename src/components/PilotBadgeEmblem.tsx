@@ -113,6 +113,28 @@ export const PilotBadgeEmblem: React.FC<PilotBadgeEmblemProps> = ({
         </g>
       )}
 
+      {badgeId === 'streak-specialist' && (
+        <g fill="none" stroke={accent} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M15 29 L24 14 L33 29" />
+          <path d="M18 33 L24 22 L30 33" strokeOpacity="0.7" />
+          <circle cx="24" cy="29" r="2.2" fill={accent} stroke="none" />
+        </g>
+      )}
+
+      {badgeId === 'arena-victor' && (
+        <g fill="none" stroke={accent} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M15 16 L33 32 M33 16 L15 32" />
+          <polygon points="24,14 29,24 24,34 19,24" fill={accent} fillOpacity="0.22" />
+        </g>
+      )}
+
+      {badgeId === 'arena-legend' && (
+        <g fill="none" stroke={accent} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+          <polygon points="24,12 34,20 30,33 18,33 14,20" fill={accent} fillOpacity="0.22" />
+          <path d="M24 17 V28 M19 23 H29" />
+        </g>
+      )}
+
       {!badgeId && (
         <g fill="none" stroke={accent} strokeWidth="2" strokeLinecap="round">
           <path d="M18 24 H30 M24 18 V30" strokeOpacity="0.5" />
