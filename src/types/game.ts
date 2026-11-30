@@ -552,6 +552,12 @@ export interface TelemetrySnapshot {
   pidJitterMs: number;
 }
 
+export interface ImpactEvent {
+  id: number;
+  severity: number;
+  timestamp: number;
+}
+
 export interface RaceResultSummary {
   trackId: string;
   trackName: string;

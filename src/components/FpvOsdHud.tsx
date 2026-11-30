@@ -1,9 +1,10 @@
 /* © 2026 SampsonSystem's LLC. All Rights Reserved. Proprietary & Confidential Software. */
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { FastForward } from 'lucide-react';
 import type {
   ActiveLeagueSession,
   HudDensityMode,
+  ImpactEvent,
   SoftwareLoadout,
   TelemetrySnapshot,
   TrackDef,
@@ -22,6 +23,7 @@ interface FpvOsdHudProps {
   multiplayerRoom?: RoomStateSnapshot | null;
   multiplayerPlayerId?: string | null;
   hitBanner?: MultiplayerClientState['hitBanner'];
+  impactEvent?: ImpactEvent | null;
   onFastForwardBotTurn?: () => void;
 }
 
@@ -44,8 +46,138 @@ export const FpvOsdHud: React.FC<FpvOsdHudProps> = ({
   multiplayerRoom = null,
   multiplayerPlayerId = null,
   hitBanner = null,
+  impactEvent = null,
   onFastForwardBotTurn,
 }) => {
+  const hudRootRef = useRef<HTMLDivElement | null>(null);
+  const impulseRef = useRef<{
+    severity: number;
+    startMs: number;
+    durationMs: number;
+  } | null>(null);
+  const rafRef = useRef<number>(0);
+  const prevCrashedRef = useRef<boolean>(false);
+  const reducedMotionRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    reducedMotionRef.current = mq.matches;
+    const onChange = (e: MediaQueryListEvent) => {
+      reducedMotionRef.current = e.matches;
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const triggerHudImpulse = (rawSeverity: number) => {
+    const sev = Math.max(0.08, Math.min(1, rawSeverity));
+    const durationMs = 320 + sev * 520;
+    const now = performance.now();
+
+    const current = impulseRef.current;
+    if (current) {
+      const elapsed = now - current.startMs;
+      const remFrac = Math.max(0, 1 - elapsed / current.durationMs);
+      const remEffectiveSev = current.severity * Math.pow(remFrac, 2.1);
+      impulseRef.current = {
+        severity: Math.max(sev, remEffectiveSev),
+        startMs: now,
+        durationMs: Math.max(durationMs, current.durationMs - elapsed),
+      };
+    } else {
+      impulseRef.current = { severity: sev, startMs: now, durationMs };
+    }
+
+    if (rafRef.current) return;
+
+    const step = (ts: number) => {
+      const el = hudRootRef.current;
+      const active = impulseRef.current;
+      if (!el || !active) {
+        if (el) {
+          el.style.transform = '';
+          el.style.filter = '';
+        }
+        rafRef.current = 0;
+        return;
+      }
+
+      const elapsed = ts - active.startMs;
+      if (elapsed >= active.durationMs) {
+        impulseRef.current = null;
+        el.style.transform = '';
+        el.style.filter = '';
+        rafRef.current = 0;
+        return;
+      }
+
+      const progress = Math.max(0, Math.min(1, elapsed / active.durationMs));
+      const decay = Math.pow(1 - progress, 2.1);
+      const sevScale = active.severity * decay;
+
+      const sat = Math.max(0.18, 1 - Math.min(0.82, active.severity * 0.78) * decay);
+      el.style.filter = `saturate(${sat.toFixed(3)})`;
+
+      if (reducedMotionRef.current) {
+        el.style.transform = '';
+      } else {
+        const dx =
+          (Math.sin(elapsed * 0.085) + 0.5 * Math.cos(elapsed * 0.145)) *
+          10 *
+          sevScale;
+        const dy =
+          (Math.cos(elapsed * 0.095) + 0.5 * Math.sin(elapsed * 0.165)) *
+          8 *
+          sevScale;
+        const rot = Math.sin(elapsed * 0.11) * 1.35 * sevScale;
+        el.style.transform = `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) rotate(${rot.toFixed(2)}deg)`;
+      }
+
+      rafRef.current = requestAnimationFrame(step);
+    };
+
+    rafRef.current = requestAnimationFrame(step);
+  };
+
+  useEffect(() => {
+    if (!impactEvent) {
+      impulseRef.current = null;
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+      if (hudRootRef.current) {
+        hudRootRef.current.style.transform = '';
+        hudRootRef.current.style.filter = '';
+      }
+      return;
+    }
+    triggerHudImpulse(impactEvent.severity);
+  }, [impactEvent]);
+
+  // Fallback trigger if telemetry.crashed flips true without a direct impactEvent
+  useEffect(() => {
+    const wasCrashed = prevCrashedRef.current;
+    prevCrashedRef.current = telemetry.crashed;
+    if (!wasCrashed && telemetry.crashed && !impulseRef.current) {
+      triggerHudImpulse(0.65);
+    }
+  }, [telemetry.crashed]);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+      if (hudRootRef.current) {
+        hudRootRef.current.style.transform = '';
+        hudRootRef.current.style.filter = '';
+      }
+    };
+  }, []);
+
   const arrowDeg = (telemetry.gateArrowAngleRad * 180) / Math.PI;
   const clampedBatt = Math.max(0, Math.min(100, telemetry.batteryPct));
   const lowBatt = clampedBatt <= 22;
@@ -110,7 +242,10 @@ export const FpvOsdHud: React.FC<FpvOsdHudProps> = ({
   const showHitBanner = Boolean(hitBanner && Date.now() - hitBanner.ts < 2200);
 
   return (
-    <div className="fixed inset-0 pointer-events-none z-10 flex flex-col justify-between safe-inset-container">
+    <div
+      ref={hudRootRef}
+      className="fixed inset-0 pointer-events-none z-10 flex flex-col justify-between safe-inset-container"
+    >
       {/* Optional Analog 5.8GHz Raceband CRT Scanline Layer (No backdrop-filter) */}
       {showAnalogScanlines && (
         <div

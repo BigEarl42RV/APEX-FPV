@@ -41,13 +41,7 @@ export default defineConfig(({mode}) => {
         filename: 'sw.ts',
         registerType: 'prompt',
         injectRegister: false,
-        includeAssets: [
-          'apple-touch-icon.png',
-          'icon.svg',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-        ],
+        includeManifestIcons: false,
         manifest: {
           id: '/',
           name: "Stratum FPV — SampsonSystem's LLC Drone Simulator",
@@ -113,12 +107,9 @@ export default defineConfig(({mode}) => {
         },
       },
     },
-    esbuild: {
-      drop: mode === 'production' ? ['debugger'] : [],
-    },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {

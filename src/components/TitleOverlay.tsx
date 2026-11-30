@@ -181,7 +181,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             </svg>
 
             <p className="text-sm text-zinc-300 leading-relaxed max-w-sm">
-              True 6-DOF acro physics, avionics software tuning, holographic ghost rivals, and real-world circuits mapped with Google Elevation &amp; Street View.
+              True 6-DOF acro physics, avionics software tuning, holographic ghost rivals, and real-world circuits mapped with Google Satellite &amp; Elevation.
             </p>
 
             <div className="flex flex-wrap items-center gap-2 mt-2.5">

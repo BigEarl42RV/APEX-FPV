@@ -19,7 +19,6 @@ import {
   Compass,
   CreditCard,
   ExternalLink,
-  Eye,
   HelpCircle,
   KeyRound,
   Layers,
@@ -28,10 +27,12 @@ import {
   Play,
   RefreshCw,
   Search,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
   Trophy,
   Wand2,
-  X,
+  WifiOff,
 } from 'lucide-react';
 import { BUILTIN_TRACKS, buildTrackFromGoogleMaps } from '../data/tracks';
 import { MEDAL_LABELS } from '../data/progression';
@@ -41,6 +42,7 @@ import {
   classifyMapsError,
   clearMapsError,
   getLatestMapsError,
+  isSubServiceScopeBlockError,
   publishMapsError,
   subscribeMapsErrors,
   type MapsErrorState,
@@ -65,7 +67,7 @@ interface WorldMapModalProps {
 
 const MAPS_API_KEY =
   (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) ||
-  (typeof process !== 'undefined' ? process.env.GOOGLE_MAPS_API_KEY : undefined) ||
+  (process.env.GOOGLE_MAPS_API_KEY as string | undefined) ||
   '';
 
 const GMP_BILLING_URL =
@@ -90,25 +92,13 @@ interface MapBuilderWorkspaceProps {
   bestTimesByTrack: Record<string, number>;
   medalsByTrack: Record<string, CareerMedalTier>;
   leaderboardsByTrack: Record<string, CircuitLeaderboardEntry[]>;
+  isOnline: boolean;
   mapError: MapsErrorState;
+  onSubServiceRestriction: (service: 'places' | 'elevation') => void;
   onRetryMaps: () => void;
   onOpenBillingSupport: (code?: string | null) => void;
   onSelectTrack: (track: TrackDef, launchImmediately: boolean) => void;
   onSaveCustomTrack: (track: TrackDef) => void;
-}
-
-function computeBearingDeg(
-  from: { lat: number; lng: number },
-  to: { lat: number; lng: number }
-): number {
-  const lat1 = (from.lat * Math.PI) / 180;
-  const lat2 = (to.lat * Math.PI) / 180;
-  const dLng = ((to.lng - from.lng) * Math.PI) / 180;
-  const y = Math.sin(dLng) * Math.cos(lat2);
-  const x =
-    Math.cos(lat1) * Math.sin(lat2) -
-    Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
-  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
 }
 
 const DISCOVERY_CATEGORIES = [
@@ -163,7 +153,9 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
   bestTimesByTrack,
   medalsByTrack,
   leaderboardsByTrack,
+  isOnline,
   mapError,
+  onSubServiceRestriction,
   onRetryMaps,
   onOpenBillingSupport,
   onSelectTrack,
@@ -174,7 +166,6 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
   const loadingStatus = useApiLoadingStatus();
   const placesLib = useMapsLibrary('places');
   const elevationLib = useMapsLibrary('elevation');
-  const streetViewLib = useMapsLibrary('streetView');
 
   const [mapCenter, setMapCenter] = useState<{ lat: number; lng: number }>(
     activeTrack.centerLatLng ?? { lat: 37.8267, lng: -122.4995 }
@@ -211,14 +202,7 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
     activeTrack.elevationProfileM ?? []
   );
   const [isSamplingElevation, setIsSamplingElevation] = useState(false);
-
-  // Street View Scouting Preview state
-  const [showStreetView, setShowStreetView] = useState(true);
-  const [svStatus, setSvStatus] = useState<'idle' | 'loading' | 'ready' | 'unavailable'>('idle');
-  const [svLabel, setSvLabel] = useState<string>('Gate 1 / Launch Sector');
-  const [svHeading, setSvHeading] = useState<number>(0);
-  const svContainerRef = useRef<HTMLDivElement | null>(null);
-  const svPanoRef = useRef<google.maps.StreetViewPanorama | null>(null);
+  const [elevationRestrictedNotice, setElevationRestrictedNotice] = useState<string | null>(null);
 
   // Sync mapTypeId imperatively on google.maps.Map
   useEffect(() => {
@@ -246,16 +230,23 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
           setSuggestions(res.suggestions ?? []);
         })
         .catch((err: unknown) => {
-          const classified = classifyMapsError(err);
-          if (classified.kind !== 'none') {
-            publishMapsError(classified);
+          if (isLoaded && isSubServiceScopeBlockError(err)) {
+            onSubServiceRestriction('places');
+            setSearchError(
+              'Places API (New) is excluded by this key’s API restrictions. Pan the satellite map or click directly to drop race gates.'
+            );
+          } else {
+            const classified = classifyMapsError(err);
+            if (classified.kind !== 'none') {
+              publishMapsError(classified);
+            }
           }
           setSuggestions([]);
         });
     }, 220);
 
     return () => window.clearTimeout(timer);
-  }, [placesLib, searchInput]);
+  }, [placesLib, searchInput, isLoaded, onSubServiceRestriction]);
 
   // Sample real elevation along placed waypoints using ElevationService
   const sampleElevationForWaypoints = useCallback(
@@ -265,6 +256,7 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
         return [] as number[];
       }
       setIsSamplingElevation(true);
+      setElevationRestrictedNotice(null);
       try {
         const elevator = new elevationLib.ElevationService();
         const loopPath = pts.length >= 3 ? [...pts, pts[0]] : pts;
@@ -276,6 +268,14 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
         setElevationSamples(elevations);
         return elevations;
       } catch (err: unknown) {
+        if (isLoaded && isSubServiceScopeBlockError(err)) {
+          onSubServiceRestriction('elevation');
+          setElevationRestrictedNotice(
+            'Elevation API is excluded by your key’s API restrictions — circuits launch with flat baseline elevation.'
+          );
+          setElevationSamples([]);
+          return [] as number[];
+        }
         const classified = classifyMapsError(err);
         if (classified.kind !== 'none') {
           publishMapsError(classified);
@@ -285,77 +285,8 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
         setIsSamplingElevation(false);
       }
     },
-    [elevationLib]
+    [elevationLib, isLoaded, onSubServiceRestriction]
   );
-
-  // Scout a coordinate with Google Street View Panorama (75m search radius)
-  const scoutCoordinate = useCallback(
-    async (
-      target: { lat: number; lng: number },
-      headingDeg: number,
-      label: string
-    ) => {
-      setSvLabel(label);
-      setSvHeading(Math.round(headingDeg));
-      if (!streetViewLib || !showStreetView) return;
-
-      setSvStatus('loading');
-      try {
-        const svService = new streetViewLib.StreetViewService();
-        const { data } = await svService.getPanorama({
-          location: target,
-          radius: 75,
-        });
-        const panoId = data.location?.pano;
-        if (!panoId || !svContainerRef.current) {
-          setSvStatus('unavailable');
-          return;
-        }
-        if (!svPanoRef.current) {
-          svPanoRef.current = new streetViewLib.StreetViewPanorama(
-            svContainerRef.current,
-            {
-              pano: panoId,
-              pov: { heading: headingDeg, pitch: 4 },
-              zoom: 1,
-              addressControl: false,
-              fullscreenControl: false,
-              motionTracking: false,
-            }
-          );
-        } else {
-          svPanoRef.current.setPano(panoId);
-          svPanoRef.current.setPov({ heading: headingDeg, pitch: 4 });
-          svPanoRef.current.setVisible(true);
-        }
-        setSvStatus('ready');
-      } catch (err: unknown) {
-        const classified = classifyMapsError(err);
-        if (
-          classified.kind === 'billing' ||
-          classified.kind === 'auth' ||
-          classified.kind === 'quota'
-        ) {
-          publishMapsError(classified);
-        }
-        setSvStatus('unavailable');
-      }
-    },
-    [streetViewLib, showStreetView]
-  );
-
-  // Trigger initial Street View scout once streetViewLib is ready
-  useEffect(() => {
-    if (!streetViewLib || !showStreetView || svStatus !== 'idle') return;
-    const target = waypoints[0] ?? mapCenter;
-    const nextPt = waypoints[1];
-    const heading = nextPt ? computeBearingDeg(target, nextPt) : 0;
-    void scoutCoordinate(
-      target,
-      heading,
-      waypoints.length > 0 ? 'Gate 1 Scouting' : locationLabel
-    );
-  }, [streetViewLib, showStreetView, svStatus, waypoints, mapCenter, locationLabel, scoutCoordinate]);
 
   // Auto-generate an 8-gate technical FPV circuit around a target coordinate
   const generateCircuitAt = useCallback(
@@ -383,13 +314,9 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
         map.panTo(center);
         map.setZoom(17);
       }
-      const startHeading = computeBearingDeg(pts[0], pts[1]);
-      await Promise.all([
-        sampleElevationForWaypoints(pts),
-        scoutCoordinate(pts[0], startHeading, `${name} · Gate 1`),
-      ]);
+      await sampleElevationForWaypoints(pts);
     },
-    [map, sampleElevationForWaypoints, scoutCoordinate]
+    [map, sampleElevationForWaypoints]
   );
 
   const handleSelectSuggestion = useCallback(
@@ -403,6 +330,7 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
         sessionTokenRef.current = null;
         setSuggestions([]);
         setSearchInput('');
+        setSearchError(null);
 
         if (place.location) {
           const coords = {
@@ -414,6 +342,13 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
           await generateCircuitAt(coords, title, addr);
         }
       } catch (err: unknown) {
+        if (isLoaded && isSubServiceScopeBlockError(err)) {
+          onSubServiceRestriction('places');
+          setSearchError(
+            'Places API (New) is excluded by this key’s API restrictions. Pan the satellite map or click directly to drop race gates.'
+          );
+          return;
+        }
         const classified = classifyMapsError(err);
         if (classified.kind !== 'none') {
           publishMapsError(classified);
@@ -421,7 +356,7 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
         }
       }
     },
-    [placesLib, generateCircuitAt]
+    [placesLib, generateCircuitAt, isLoaded, onSubServiceRestriction]
   );
 
   const handleCategorySearch = useCallback(
@@ -453,6 +388,13 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
           setSearchError('No matching locations returned.');
         }
       } catch (err) {
+        if (isLoaded && isSubServiceScopeBlockError(err)) {
+          onSubServiceRestriction('places');
+          setSearchError(
+            'Places API (New) is excluded by this key’s API restrictions. Pan the satellite map or click directly to drop race gates.'
+          );
+          return;
+        }
         const classified = classifyMapsError(err);
         if (classified.kind !== 'none') {
           publishMapsError(classified);
@@ -468,7 +410,7 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
         setIsSearching(false);
       }
     },
-    [placesLib]
+    [placesLib, isLoaded, onSubServiceRestriction]
   );
 
   const handleMapClick = useCallback(
@@ -481,14 +423,11 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
       if (next.length === 1) {
         setLocationLabel(`${latLng.lat.toFixed(4)}, ${latLng.lng.toFixed(4)}`);
       }
-      const prevPt = next.length >= 2 ? next[next.length - 2] : pt;
-      const heading = next.length >= 2 ? computeBearingDeg(prevPt, pt) : 0;
-      void scoutCoordinate(pt, heading, `Gate ${next.length}`);
       if (next.length >= 3) {
         await sampleElevationForWaypoints(next);
       }
     },
-    [waypoints, sampleElevationForWaypoints, scoutCoordinate]
+    [waypoints, sampleElevationForWaypoints]
   );
 
   const handleLaunchBuiltCircuit = async () => {
@@ -575,7 +514,18 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
           </div>
 
           {searchError && (
-            <div className="text-[11px] text-amber-400">{searchError}</div>
+            <div className="text-[11px] text-amber-400 space-y-1">
+              <div>{searchError}</div>
+              {searchError.includes('API restrictions') && (
+                <button
+                  type="button"
+                  onClick={() => onOpenBillingSupport('MapsOnlyRestrictions')}
+                  className="text-cyan-400 hover:text-cyan-300 underline font-semibold cursor-pointer"
+                >
+                  Open Maps-Only Key Guide
+                </button>
+              )}
+            </div>
           )}
 
           {discoveredPlaces.length > 0 && (
@@ -670,6 +620,19 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
               </span>
             </button>
           </div>
+
+          {elevationRestrictedNotice && (
+            <div className="pt-2 border-t border-zinc-800 text-[11px] text-zinc-400 space-y-1">
+              <div>{elevationRestrictedNotice}</div>
+              <button
+                type="button"
+                onClick={() => onOpenBillingSupport('MapsOnlyRestrictions')}
+                className="text-cyan-400 hover:text-cyan-300 underline font-semibold cursor-pointer"
+              >
+                Review API Restrictions
+              </button>
+            </div>
+          )}
 
           {/* Real Google Elevation Profile Preview */}
           {elevationSamples.length >= 2 && (
@@ -769,9 +732,9 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
         </div>
       </div>
 
-      {/* Right Column: Interactive Google Map + Street View Scouting Preview */}
+      {/* Right Column: Interactive Google Map */}
       <div className="lg:col-span-8 relative rounded-xl overflow-hidden border border-zinc-800 bg-zinc-950 min-h-[260px] sm:min-h-[340px] h-full fold-pane-right">
-        {/* Map Type & Street View Toggle Overlay */}
+        {/* Map Type Overlay */}
         <div className="absolute top-3 left-3 right-3 z-10 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
           <div className="pointer-events-auto flex items-center gap-1 bg-zinc-950/90 border border-zinc-800 rounded-lg p-1">
             <Layers className="w-3.5 h-3.5 text-zinc-400 ml-1.5 mr-1" />
@@ -790,38 +753,27 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
               </button>
             ))}
           </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              const next = !showStreetView;
-              if (!next) {
-                svPanoRef.current = null;
-              }
-              setShowStreetView(next);
-              if (next) setSvStatus('idle');
-            }}
-            className={`pointer-events-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              showStreetView
-                ? 'bg-cyan-500 text-zinc-950 border-cyan-400'
-                : 'bg-zinc-950/90 text-zinc-200 border-zinc-800 hover:bg-zinc-900'
-            }`}
-          >
-            <Eye className="w-3.5 h-3.5" />
-            <span>Street View Scout</span>
-          </button>
         </div>
 
-        {(loadingStatus === APILoadingStatus.FAILED ||
+        {((!isOnline && loadingStatus !== APILoadingStatus.LOADED) ||
+          loadingStatus === APILoadingStatus.FAILED ||
           loadingStatus === APILoadingStatus.AUTH_FAILURE ||
           mapError.kind === 'billing' ||
-          mapError.kind === 'auth' ||
-          mapError.kind === 'quota') && (
+          mapError.kind === 'quota' ||
+          mapError.kind === 'network' ||
+          (mapError.kind === 'auth' &&
+            !(
+              loadingStatus === APILoadingStatus.LOADED &&
+              (mapError.code === 'ApiTargetBlockedMapError' ||
+                mapError.code === 'ApiNotActivatedMapError')
+            ))) && (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-zinc-950/96 p-4 sm:p-6 overflow-y-auto">
             <div className="w-full max-w-xl rounded-xl border border-zinc-800 bg-zinc-900 p-5 sm:p-6 space-y-4">
               <div className="flex items-start gap-3">
                 <div className="p-2.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-400 shrink-0">
-                  {mapError.kind === 'billing' ? (
+                  {!isOnline || mapError.kind === 'network' ? (
+                    <WifiOff className="w-5 h-5" />
+                  ) : mapError.kind === 'billing' ? (
                     <CreditCard className="w-5 h-5" />
                   ) : mapError.kind === 'auth' ||
                     loadingStatus === APILoadingStatus.AUTH_FAILURE ? (
@@ -833,34 +785,38 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
                     <span>Google Maps Platform</span>
-                    {mapError.code && (
+                    {(mapError.code || !isOnline) && (
                       <>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono-tabular text-amber-400">
-                          {mapError.code}
+                          {!isOnline ? 'OfflineFallback' : mapError.code}
                         </span>
                       </>
                     )}
                   </div>
                   <h3 className="text-base sm:text-lg font-display font-bold text-white mt-0.5">
-                    {mapError.kind === 'billing'
-                      ? 'Google Cloud Billing Required'
-                      : mapError.kind === 'auth' ||
-                          loadingStatus === APILoadingStatus.AUTH_FAILURE
-                        ? 'Google Maps Authorization Failed'
-                        : mapError.kind === 'quota'
-                          ? 'Google Maps API Quota Reached'
-                          : 'Google Maps Could Not Load'}
+                    {!isOnline
+                      ? 'Offline Mode · Local Arenas Ready'
+                      : mapError.kind === 'billing'
+                        ? 'Google Cloud Billing Required'
+                        : mapError.kind === 'auth' ||
+                            loadingStatus === APILoadingStatus.AUTH_FAILURE
+                          ? 'Google Maps Authorization Failed'
+                          : mapError.kind === 'quota'
+                            ? 'Google Maps API Quota Reached'
+                            : 'Google Maps Could Not Load'}
                   </h3>
                   <p className="text-xs sm:text-sm text-zinc-300 mt-1 leading-relaxed">
-                    {mapError.kind === 'billing'
-                      ? 'The Google Cloud project linked to your Maps API key does not have billing enabled yet. Link an active billing account in Google Cloud Console to load satellite maps, Places search, Elevation, and Street View.'
-                      : mapError.kind === 'auth' ||
-                          loadingStatus === APILoadingStatus.AUTH_FAILURE
-                        ? 'The current API key was rejected for this domain or requested service. Confirm that VITE_GOOGLE_MAPS_API_KEY is valid and the required Maps APIs are enabled.'
-                        : mapError.kind === 'quota'
-                          ? 'Unable to load map or route data right now. Please check your network connection or Google Cloud API quota.'
-                          : 'Unable to initialize the Google Maps JavaScript API right now. Check your network connection or retry loading the map.'}
+                    {!isOnline
+                      ? 'Your device appears offline. Saved custom circuits and built-in Championship Arenas below remain playable without an internet connection.'
+                      : mapError.kind === 'billing'
+                        ? 'The Google Cloud project linked to your Maps API key does not have billing enabled yet. Link an active billing account in Google Cloud Console to load satellite maps, Places search, and Elevation sampling.'
+                        : mapError.kind === 'auth' ||
+                            loadingStatus === APILoadingStatus.AUTH_FAILURE
+                          ? 'The current API key was rejected for this domain or requested service. Confirm that VITE_GOOGLE_MAPS_API_KEY allows this origin and includes Maps JavaScript API.'
+                          : mapError.kind === 'quota'
+                            ? 'Unable to load map or route data right now. Please check your network connection or Google Cloud API quota.'
+                            : 'Unable to initialize the Google Maps JavaScript API right now. Check your network connection or retry loading the map.'}
                   </p>
                 </div>
               </div>
@@ -887,10 +843,9 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
                       .
                     </li>
                     <li>
-                      Enable <span className="text-zinc-200">Maps JavaScript API</span>,{' '}
-                      <span className="text-zinc-200">Places API (New)</span>,{' '}
-                      <span className="text-zinc-200">Elevation API</span>, and{' '}
-                      <span className="text-zinc-200">Street View</span> under{' '}
+                      Enable <span className="text-zinc-200">Maps JavaScript API</span>{' '}
+                      (plus optional <span className="text-zinc-200">Places API (New)</span> and{' '}
+                      <span className="text-zinc-200">Elevation API</span>) under{' '}
                       <a
                         href={GMP_CREDENTIALS_URL}
                         target="_blank"
@@ -903,7 +858,7 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
                       .
                     </li>
                     <li>
-                      Restrict your key by HTTP referrer and enabled APIs per the{' '}
+                      Restrict your key by HTTP referrer and Maps-only APIs per the{' '}
                       <a
                         href={GMP_RESTRICTIONS_URL}
                         target="_blank"
@@ -944,16 +899,28 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
                     type="button"
                     onClick={() =>
                       onOpenBillingSupport(
-                        mapError.code ??
-                          (mapError.kind === 'billing'
-                            ? 'BillingNotEnabledMapError'
-                            : 'OR_BACR2_59')
+                        !isOnline || mapError.kind === 'network'
+                          ? 'OfflineFallback'
+                          : mapError.kind === 'auth' ||
+                              loadingStatus === APILoadingStatus.AUTH_FAILURE
+                            ? 'MapsOnlyRestrictions'
+                            : mapError.code ??
+                                (mapError.kind === 'billing'
+                                  ? 'BillingNotEnabledMapError'
+                                  : 'OR_BACR2_59')
                       )
                     }
                     className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-amber-300 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    <HelpCircle className="w-4 h-4 shrink-0" />
-                    <span>How to Fix Guide</span>
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>
+                      {!isOnline || mapError.kind === 'network'
+                        ? 'Offline Recovery Guide'
+                        : mapError.kind === 'auth' ||
+                            loadingStatus === APILoadingStatus.AUTH_FAILURE
+                          ? 'Maps-Only Key Guide'
+                          : 'How to Fix Guide'}
+                    </span>
                   </button>
                 </div>
 
@@ -993,13 +960,11 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
             <AdvancedMarker
               key={`${idx}-${wp.lat}-${wp.lng}`}
               position={wp}
-              title={`Gate ${idx + 1} · Click to Scout Street View`}
+              title={`Gate ${idx + 1} · Click to center`}
               onClick={() => {
-                const nextPt = waypoints[(idx + 1) % waypoints.length] ?? wp;
-                const heading =
-                  waypoints.length > 1 ? computeBearingDeg(wp, nextPt) : 0;
-                setShowStreetView(true);
-                void scoutCoordinate(wp, heading, `Gate ${idx + 1} Line`);
+                if (map) {
+                  map.panTo(wp);
+                }
               }}
             >
               <Pin
@@ -1028,54 +993,6 @@ const MapBuilderWorkspace: React.FC<MapBuilderWorkspaceProps> = ({
             </AdvancedMarker>
           ))}
         </GoogleMap>
-
-        {/* Street View Scouting Preview Panel */}
-        {showStreetView && (
-          <div className="absolute bottom-3 right-3 left-3 sm:left-auto sm:w-[340px] z-10 rounded-xl overflow-hidden border border-zinc-700 bg-zinc-950 shadow-2xl">
-            <div className="flex items-center justify-between px-3 py-1.5 bg-zinc-900 border-b border-zinc-800">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <Eye className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                <span className="text-[11px] font-semibold text-white truncate">
-                  {svLabel}
-                </span>
-                <span className="text-[10px] font-mono-tabular text-zinc-400 shrink-0">
-                  {svHeading}°
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  svPanoRef.current = null;
-                  setShowStreetView(false);
-                }}
-                className="p-0.5 rounded text-zinc-400 hover:text-white cursor-pointer"
-                aria-label="Close Street View preview"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <div className="relative w-full h-44 sm:h-48 bg-zinc-950">
-              <div
-                ref={svContainerRef}
-                className={`w-full h-full ${
-                  svStatus === 'ready' ? 'block' : 'hidden'
-                }`}
-              />
-              {svStatus !== 'ready' && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center">
-                  <p className="text-xs font-medium text-zinc-300">
-                    {svStatus === 'loading'
-                      ? 'Scouting nearby Street View imagery...'
-                      : 'No Street View coverage within 75m of this point.'}
-                  </p>
-                  <p className="text-[11px] text-zinc-500 mt-1">
-                    Click a road, park, or gate pin to inspect street-level terrain.
-                  </p>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );
@@ -1101,12 +1018,22 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
   onSaveCustomTrack,
   onClose,
 }) => {
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+  );
   const [mapError, setMapError] = useState<MapsErrorState>(() =>
     getLatestMapsError()
   );
   const [apiLoadingStatus, setApiLoadingStatus] = useState<APILoadingStatus>(
     () => (MAPS_API_KEY ? APILoadingStatus.LOADING : APILoadingStatus.NOT_LOADED)
   );
+  const [subServiceScope, setSubServiceScope] = useState<{
+    placesRestricted: boolean;
+    elevationRestricted: boolean;
+  }>({
+    placesRestricted: false,
+    elevationRestricted: false,
+  });
   const [providerRetryKey, setProviderRetryKey] = useState(0);
   const [isBillingGuideOpen, setIsBillingGuideOpen] = useState(false);
   const [billingGuideCode, setBillingGuideCode] = useState<string | null>(null);
@@ -1118,6 +1045,49 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
     });
   }, []);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => {
+      setIsOnline(true);
+      if (getLatestMapsError().kind === 'network') {
+        clearMapsError();
+      }
+      if (
+        MAPS_API_KEY &&
+        (apiLoadingStatus === APILoadingStatus.FAILED ||
+          apiLoadingStatus === APILoadingStatus.NOT_LOADED)
+      ) {
+        setApiLoadingStatus(APILoadingStatus.LOADING);
+        setProviderRetryKey((k) => k + 1);
+      }
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [apiLoadingStatus]);
+
+  const handleSubServiceRestriction = useCallback(
+    (service: 'places' | 'elevation') => {
+      setSubServiceScope((prev) => {
+        if (service === 'places' && prev.placesRestricted) return prev;
+        if (service === 'elevation' && prev.elevationRestricted) return prev;
+        return {
+          placesRestricted:
+            prev.placesRestricted || service === 'places',
+          elevationRestricted:
+            prev.elevationRestricted || service === 'elevation',
+        };
+      });
+    },
+    []
+  );
+
   const handleOpenBillingSupport = useCallback((code?: string | null) => {
     setBillingGuideCode(code ?? null);
     setIsBillingGuideOpen(true);
@@ -1126,30 +1096,177 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
   const handleRetryMaps = useCallback(() => {
     clearMapsError();
     setMapError(EMPTY_MAPS_ERROR);
+    setSubServiceScope({ placesRestricted: false, elevationRestricted: false });
     setApiLoadingStatus(
       MAPS_API_KEY ? APILoadingStatus.LOADING : APILoadingStatus.NOT_LOADED
     );
     setProviderRetryKey((k) => k + 1);
   }, []);
 
-  const headerHealth: {
-    state: 'connecting' | 'ready' | 'billing' | 'error';
+  const isSubServiceOnlyScopeError =
+    apiLoadingStatus === APILoadingStatus.LOADED &&
+    mapError.kind === 'auth' &&
+    (mapError.code === 'ApiTargetBlockedMapError' ||
+      mapError.code === 'ApiNotActivatedMapError');
+
+  const hasPartialKeyRestriction =
+    apiLoadingStatus === APILoadingStatus.LOADED &&
+    (subServiceScope.placesRestricted ||
+      subServiceScope.elevationRestricted ||
+      isSubServiceOnlyScopeError);
+
+  const restrictedServiceNames = [
+    subServiceScope.placesRestricted ? 'Places Search' : null,
+    subServiceScope.elevationRestricted ? 'Elevation Sampling' : null,
+  ].filter(Boolean);
+
+  const headerStatus: {
+    mode:
+      | 'active'
+      | 'connecting'
+      | 'restricted-partial'
+      | 'restricted-blocked'
+      | 'offline'
+      | 'billing'
+      | 'quota';
     label: string;
-  } = !MAPS_API_KEY
-    ? { state: 'error', label: 'API Key Not Set' }
-    : mapError.kind === 'billing'
-      ? { state: 'billing', label: 'Billing Action Required' }
-      : mapError.kind === 'quota'
-        ? { state: 'error', label: 'Quota Exceeded' }
-        : mapError.kind === 'auth' ||
-            apiLoadingStatus === APILoadingStatus.AUTH_FAILURE
-          ? { state: 'error', label: 'Authorization Failed' }
-          : mapError.kind === 'network' ||
-              apiLoadingStatus === APILoadingStatus.FAILED
-            ? { state: 'error', label: 'Connection Failed' }
-            : apiLoadingStatus === APILoadingStatus.LOADED
-              ? { state: 'ready', label: 'Ready' }
-              : { state: 'connecting', label: 'Connecting' };
+    detail: string;
+    guideCode: string | null;
+  } = !isOnline ||
+  mapError.kind === 'network' ||
+  apiLoadingStatus === APILoadingStatus.FAILED
+    ? {
+        mode: 'offline',
+        label: 'Offline · Local Arenas',
+        detail:
+          'Offline fallback active — built-in Championship Arenas and saved local tracks remain available.',
+        guideCode: 'OfflineFallback',
+      }
+    : !MAPS_API_KEY
+      ? {
+          mode: 'restricted-blocked',
+          label: 'Key-Restricted · No API Key',
+          detail:
+            'No Google Maps API key configured — operating in offline arena fallback.',
+          guideCode: 'MapsOnlyRestrictions',
+        }
+      : mapError.kind === 'billing'
+        ? {
+            mode: 'billing',
+            label: 'Billing Action Required',
+            detail:
+              'Cloud Billing is required on the active Google Maps API key project.',
+            guideCode: mapError.code ?? 'BillingNotEnabledMapError',
+          }
+        : !isSubServiceOnlyScopeError &&
+            (mapError.kind === 'auth' ||
+              apiLoadingStatus === APILoadingStatus.AUTH_FAILURE)
+          ? {
+              mode: 'restricted-blocked',
+              label: 'Key-Restricted · Auth Blocked',
+              detail:
+                'API key rejected by HTTP referrer or API restriction rules.',
+              guideCode: mapError.code ?? 'MapsOnlyRestrictions',
+            }
+          : mapError.kind === 'quota'
+            ? {
+                mode: 'quota',
+                label: 'Quota Fallback · Arenas Ready',
+                detail:
+                  'Google Maps API quota exceeded — Championship Arenas remain playable.',
+                guideCode: mapError.code ?? 'OverQuotaMapError',
+              }
+            : hasPartialKeyRestriction
+              ? {
+                  mode: 'restricted-partial',
+                  label: 'Key-Restricted · Map Only',
+                  detail:
+                    restrictedServiceNames.length > 0
+                      ? `Satellite map active; ${restrictedServiceNames.join(' & ')} restricted by API key scope.`
+                      : 'Satellite map active; optional Places or Elevation services restricted by API key scope.',
+                  guideCode: 'MapsOnlyRestrictions',
+                }
+              : apiLoadingStatus === APILoadingStatus.LOADED
+                ? {
+                    mode: 'active',
+                    label: 'Maps · Active',
+                    detail:
+                      'Google Maps satellite, Places search, and Elevation services are active.',
+                    guideCode: null,
+                  }
+                : {
+                    mode: 'connecting',
+                    label: 'Maps · Connecting',
+                    detail: 'Connecting to Google Maps Platform...',
+                    guideCode: null,
+                  };
+
+  const renderHeaderStatusContent = () => {
+    switch (headerStatus.mode) {
+      case 'connecting':
+        return (
+          <>
+            <span
+              aria-hidden="true"
+              className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0"
+            />
+            <span className="text-zinc-300">{headerStatus.label}</span>
+          </>
+        );
+      case 'active':
+        return (
+          <>
+            <CheckCircle2
+              aria-hidden="true"
+              className="w-3.5 h-3.5 text-emerald-400 shrink-0"
+            />
+            <span className="text-emerald-400">{headerStatus.label}</span>
+          </>
+        );
+      case 'restricted-partial':
+        return (
+          <>
+            <ShieldAlert
+              aria-hidden="true"
+              className="w-3.5 h-3.5 text-cyan-400 shrink-0"
+            />
+            <span className="text-cyan-300">{headerStatus.label}</span>
+          </>
+        );
+      case 'offline':
+        return (
+          <>
+            <WifiOff
+              aria-hidden="true"
+              className="w-3.5 h-3.5 text-amber-400 shrink-0"
+            />
+            <span className="text-amber-300">{headerStatus.label}</span>
+          </>
+        );
+      case 'billing':
+      case 'quota':
+        return (
+          <>
+            <AlertTriangle
+              aria-hidden="true"
+              className="w-3.5 h-3.5 text-amber-400 shrink-0"
+            />
+            <span className="text-amber-400">{headerStatus.label}</span>
+          </>
+        );
+      case 'restricted-blocked':
+      default:
+        return (
+          <>
+            <KeyRound
+              aria-hidden="true"
+              className="w-3.5 h-3.5 text-rose-400 shrink-0"
+            />
+            <span className="text-rose-400">{headerStatus.label}</span>
+          </>
+        );
+    }
+  };
 
   return (
     <div
@@ -1172,61 +1289,49 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
               Real-World Google Maps Circuit Builder
             </h2>
             <p className="text-xs text-zinc-400 truncate">
-              Search any place on Earth, scout at street level, drop race gates, and sample real elevation for 3D flight.
+              Search any place on Earth or click the satellite map to drop race gates and sample elevation for 3D flight.
             </p>
           </div>
         </div>
 
-        {/* Live Google Maps Integration Health Status & Billing Guide Trigger */}
-        <div className="flex items-center gap-3 shrink-0">
-          <div
-            role="status"
-            aria-live="polite"
-            className="flex items-center gap-2 text-xs font-medium whitespace-nowrap shrink-0"
-          >
-            {headerHealth.state === 'connecting' && (
-              <>
-                <span
-                  aria-hidden="true"
-                  className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0"
-                />
-                <span className="text-zinc-300">Maps · {headerHealth.label}</span>
-              </>
-            )}
-            {headerHealth.state === 'ready' && (
-              <>
-                <CheckCircle2
-                  aria-hidden="true"
-                  className="w-3.5 h-3.5 text-emerald-400 shrink-0"
-                />
-                <span className="text-emerald-400">Maps · {headerHealth.label}</span>
-              </>
-            )}
-            {headerHealth.state === 'billing' && (
-              <>
-                <AlertTriangle
-                  aria-hidden="true"
-                  className="w-3.5 h-3.5 text-amber-400 shrink-0"
-                />
-                <span className="text-amber-400">{headerHealth.label}</span>
-              </>
-            )}
-            {headerHealth.state === 'error' && (
-              <>
-                <AlertTriangle
-                  aria-hidden="true"
-                  className="w-3.5 h-3.5 text-rose-400 shrink-0"
-                />
-                <span className="text-rose-400">{headerHealth.label}</span>
-              </>
+        {/* Live Google Maps Integration Health Status & Key/Billing Guide Trigger */}
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div role="status" aria-live="polite" className="shrink-0">
+            {headerStatus.guideCode ? (
+              <button
+                type="button"
+                onClick={() => handleOpenBillingSupport(headerStatus.guideCode)}
+                title={headerStatus.detail}
+                aria-label={`${headerStatus.label} — Open matching recovery guide`}
+                className="inline-flex items-center gap-2 px-2.5 py-1.5 min-h-[36px] rounded-md text-xs font-medium hover:bg-zinc-900 hover:underline transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+              >
+                {renderHeaderStatusContent()}
+              </button>
+            ) : (
+              <div
+                title={headerStatus.detail}
+                className="inline-flex items-center gap-2 px-1 py-1.5 text-xs font-medium whitespace-nowrap shrink-0"
+              >
+                {renderHeaderStatusContent()}
+              </div>
             )}
           </div>
 
           <button
             type="button"
+            onClick={() => handleOpenBillingSupport('MapsOnlyRestrictions')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-cyan-300 hover:text-cyan-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <span>Maps-Only Key</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() =>
               handleOpenBillingSupport(
-                mapError.code ??
+                headerStatus.guideCode ??
+                  mapError.code ??
                   (mapError.kind === 'billing'
                     ? 'BillingNotEnabledMapError'
                     : 'OR_BACR2_59')
@@ -1246,7 +1351,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
           <APIProvider
             key={providerRetryKey}
             apiKey={MAPS_API_KEY}
-            libraries={['places', 'marker', 'elevation', 'streetView']}
+            libraries={['places', 'marker', 'elevation']}
             language="en"
             region="US"
             onLoad={() => {
@@ -1276,7 +1381,9 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
               bestTimesByTrack={bestTimesByTrack}
               medalsByTrack={medalsByTrack}
               leaderboardsByTrack={leaderboardsByTrack}
+              isOnline={isOnline}
               mapError={mapError}
+              onSubServiceRestriction={handleSubServiceRestriction}
               onRetryMaps={handleRetryMaps}
               onOpenBillingSupport={handleOpenBillingSupport}
               onSelectTrack={onSelectTrack}
@@ -1292,17 +1399,25 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
                   <span>Google Maps API Key Not Configured</span>
                 </div>
                 <p className="text-xs text-zinc-400 max-w-2xl">
-                  Add a billing-enabled <span className="text-zinc-200 font-mono-tabular">VITE_GOOGLE_MAPS_API_KEY</span> to unlock real-world satellite circuit building, Places search, Elevation sampling, and Street View scouting. Championship Arenas below remain ready offline.
+                  Add a restricted <span className="text-zinc-200 font-mono-tabular">VITE_GOOGLE_MAPS_API_KEY</span> in AI Studio Secrets to unlock real-world satellite circuit building, Places search, and Elevation sampling. Championship Arenas below remain ready offline.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => handleOpenBillingSupport('OR_BACR2_59')}
+                  onClick={() => handleOpenBillingSupport('MapsOnlyRestrictions')}
                   className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-lg bg-amber-500 hover:bg-amber-400 text-xs font-display font-bold text-zinc-950 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <HelpCircle className="w-3.5 h-3.5" />
-                  <span>Billing & Setup Guide</span>
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Maps-Only Key Guide</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenBillingSupport('OR_BACR2_59')}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-semibold text-zinc-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <HelpCircle className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Billing Help</span>
                 </button>
                 <a
                   href={GMP_GET_STARTED_URL}

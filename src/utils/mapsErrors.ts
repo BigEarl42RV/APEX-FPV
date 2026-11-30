@@ -33,15 +33,35 @@ const KNOWN_MAPS_ERROR_CODES = [
   'QuotaExceededError',
   'OVER_QUERY_LIMIT',
   'RESOURCE_EXHAUSTED',
+  'REQUEST_DENIED',
 ] as const;
 
 let latestMapsError: MapsErrorState = EMPTY_MAPS_ERROR;
+
+function extractRawErrorText(errOrMessage: unknown): string {
+  return errOrMessage instanceof Error
+    ? `${errOrMessage.name} ${errOrMessage.message}`
+    : String(errOrMessage ?? '');
+}
+
+export function isSubServiceScopeBlockError(errOrMessage: unknown): boolean {
+  const raw = extractRawErrorText(errOrMessage);
+  if (!raw) return false;
+  return (
+    raw.includes('ApiTargetBlockedMapError') ||
+    raw.includes('ApiNotActivatedMapError') ||
+    raw.includes('REQUEST_DENIED') ||
+    raw.toLowerCase().includes('not authorized to use this service or api') ||
+    raw.toLowerCase().includes('api key is not authorized')
+  );
+}
 
 export function hasRecognizedMapsErrorSignal(raw: string): boolean {
   if (!raw) return false;
   if (
     raw.includes('You must enable Billing on the Google Cloud Project') ||
-    raw.includes('console.cloud.google.com/project/_/billing/enable')
+    raw.includes('console.cloud.google.com/project/_/billing/enable') ||
+    raw.toLowerCase().includes('not authorized to use this service or api')
   ) {
     return true;
   }
@@ -49,10 +69,7 @@ export function hasRecognizedMapsErrorSignal(raw: string): boolean {
 }
 
 export function classifyMapsError(errOrMessage: unknown): MapsErrorState {
-  const raw =
-    errOrMessage instanceof Error
-      ? `${errOrMessage.name} ${errOrMessage.message}`
-      : String(errOrMessage ?? '');
+  const raw = extractRawErrorText(errOrMessage);
   const now = Date.now();
 
   if (
@@ -90,6 +107,20 @@ export function classifyMapsError(errOrMessage: unknown): MapsErrorState {
     };
   }
 
+  if (
+    raw.includes('REQUEST_DENIED') ||
+    raw.toLowerCase().includes('not authorized to use this service or api') ||
+    raw.toLowerCase().includes('api key is not authorized')
+  ) {
+    return {
+      kind: 'auth',
+      code: 'ApiTargetBlockedMapError',
+      message:
+        'This API key’s API restrictions do not permit the requested Google Maps service.',
+      occurredAt: now,
+    };
+  }
+
   const authCode =
     KNOWN_MAPS_ERROR_CODES.find(
       (c) =>
@@ -97,7 +128,8 @@ export function classifyMapsError(errOrMessage: unknown): MapsErrorState {
         c !== 'OverQuotaMapError' &&
         c !== 'QuotaExceededError' &&
         c !== 'OVER_QUERY_LIMIT' &&
-        c !== 'RESOURCE_EXHAUSTED'
+        c !== 'RESOURCE_EXHAUSTED' &&
+        c !== 'REQUEST_DENIED'
     ) ?? null;
 
   if (

@@ -95,6 +95,7 @@ import type {
   GraphicsQuality,
   HudDensityMode,
   HudModuleId,
+  ImpactEvent,
   LeagueRoundState,
   LeagueSeasonState,
   LeagueStage,
@@ -236,6 +237,8 @@ export default function App() {
   const [raceRunId, setRaceRunId] = useState<number>(1);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(INITIAL_TELEMETRY);
   const [gateFlash, setGateFlash] = useState(false);
+  const [impactEvent, setImpactEvent] = useState<ImpactEvent | null>(null);
+  const impactSeqRef = useRef(0);
   const [raceResults, setRaceResults] = useState<RaceResultSummary | null>(null);
   const [muted, setMuted] = useState(false);
   const [gamepadStatus, setGamepadStatus] = useState<{ connected: boolean; id: string }>({
@@ -925,6 +928,25 @@ export default function App() {
     setGateFlash(true);
     window.setTimeout(() => setGateFlash(false), 260);
   }, []);
+
+  const handleImpact = useCallback((severity: number) => {
+    impactSeqRef.current += 1;
+    setImpactEvent({
+      id: impactSeqRef.current,
+      severity: Math.max(0.15, Math.min(1, severity)),
+      timestamp: performance.now(),
+    });
+  }, []);
+
+  useEffect(() => {
+    if (screenMode !== 'playing') {
+      setImpactEvent(null);
+    }
+  }, [screenMode]);
+
+  useEffect(() => {
+    setImpactEvent(null);
+  }, [raceRunId]);
 
   const handleEquipBadge = useCallback((badgeId: CareerBadgeId) => {
     setPilotProfile((prev) => {
@@ -1806,6 +1828,7 @@ export default function App() {
         raceRunId={raceRunId}
         onTelemetry={setTelemetry}
         onGatePassed={handleGatePassed}
+        onImpact={handleImpact}
         onRaceFinished={handleRaceFinished}
         onFlightSessionAccumulate={handleFlightSessionAccumulate}
         onTogglePause={handleTogglePause}
@@ -1860,6 +1883,7 @@ export default function App() {
             telemetry={telemetry}
             track={activeTrack}
             gateFlash={gateFlash}
+            impactEvent={impactEvent}
             software={activeSoftware}
             hudDensity={hudDensity}
             showPidLatencyHud={showPidLatencyHud}
@@ -1947,7 +1971,7 @@ export default function App() {
         />
       )}
 
-      {/* Screen 4: Google Maps Real-World Circuit Selector, Street View Scout & Elevation Builder */}
+      {/* Screen 4: Google Maps Real-World Circuit Selector & Elevation Builder */}
       {screenMode === 'worldmap' && (
         <WorldMapModal
           activeTrack={activeTrack}

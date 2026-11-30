@@ -134,6 +134,9 @@ export function useOfflineSW(tracksToCache: TrackDef[]) {
           void registration.update();
         }, 30 * 60 * 1000);
       },
+      onRegisterError(error) {
+        console.warn('[Stratum FPV] Service worker registration skipped:', error);
+      },
     });
     updateFnRef.current = updateSW;
 

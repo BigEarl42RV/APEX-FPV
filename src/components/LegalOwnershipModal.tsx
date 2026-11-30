@@ -176,8 +176,8 @@ export const LegalOwnershipModal: React.FC<LegalOwnershipModalProps> = ({
 
           {/* Third-party notices */}
           <div className="text-[11px] text-zinc-500 border-t border-zinc-800 pt-3">
-            Third-Party Services &amp; Libraries: Real-world map tiles, elevation
-            sampling, and Street View scouting are powered by Google Maps Platform
+            Third-Party Services &amp; Libraries: Real-world map tiles, place
+            search, and elevation sampling are powered by Google Maps Platform
             subject to Google Terms of Service. 3D rendering uses Three.js (MIT
             License).
           </div>

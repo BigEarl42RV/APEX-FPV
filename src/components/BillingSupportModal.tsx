@@ -5,13 +5,16 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  Copy,
   CreditCard,
   ExternalLink,
+  Globe,
   HelpCircle,
   KeyRound,
   RefreshCw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 
@@ -124,6 +127,64 @@ const BILLING_GUIDES: BillingErrorGuide[] = [
     ],
   },
   {
+    id: 'maps-only-restrictions',
+    codeLabel: 'Maps-Only Key Restrictions',
+    aliases: [
+      'MAPSONLYRESTRICTIONS',
+      'MAPS_ONLY',
+      'MAPS-ONLY',
+      'RESTRICT',
+      'RESTRICTIONS',
+      'HTTP_REFERRER',
+      'REQUEST_DENIED',
+      'GEMINI',
+    ],
+    category: 'API Restrictions & Quota',
+    title: 'Lock an Existing API Key Strictly to Google Maps',
+    summary:
+      'Configure your existing Google Cloud API key with Website (HTTP referrer) and API restrictions so it can only load Google Maps in Stratum FPV and cannot invoke Gemini or other Cloud APIs.',
+    cause:
+      'Unrestricted project keys permit every enabled Cloud API from any origin. Combining Website referrer rules with a Maps-only API allowlist isolates this browser key safely.',
+    primaryAction: {
+      label: 'Edit Key in Cloud Credentials',
+      url: 'https://console.cloud.google.com/google/maps-apis/credentials?utm_campaign=gmp_mcp_codeassist_v1_aistudio',
+    },
+    steps: [
+      {
+        id: 'mor-1',
+        title: 'Confirm the key’s Google Cloud project has active Billing',
+        detail:
+          'Even for a strictly restricted key, Google Maps Platform requires an active Cloud Billing account attached to the project that owns the key.',
+        linkLabel: 'Check Project Billing',
+        linkUrl: 'https://console.cloud.google.com/project/_/billing/enable',
+      },
+      {
+        id: 'mor-2',
+        title: 'Set Application Restrictions → Websites (HTTP referrers)',
+        detail:
+          'Open the key in Google Cloud Credentials, select Websites under Application restrictions, and paste the exact referrer URLs listed below (including the trailing /*).',
+        linkLabel: 'Open API Credentials',
+        linkUrl:
+          'https://console.cloud.google.com/google/maps-apis/credentials?utm_campaign=gmp_mcp_codeassist_v1_aistudio',
+      },
+      {
+        id: 'mor-3',
+        title: 'Set API Restrictions → Restrict key to Maps APIs only',
+        detail:
+          'Choose Restrict key, select Maps JavaScript API (required) plus optional Places API (New) and Elevation API, and make sure Generative Language API (Gemini) or other Cloud APIs stay unchecked.',
+        linkLabel: 'API Restrictions Docs',
+        linkUrl:
+          'https://docs.cloud.google.com/api-keys/docs/add-restrictions-api-keys?utm_campaign=gmp_mcp_codeassist_v1_aistudio',
+      },
+      {
+        id: 'mor-4',
+        title: 'Save in AI Studio Secrets as VITE_GOOGLE_MAPS_API_KEY & retry',
+        detail:
+          'Keep GEMINI_API_KEY separate on the server. Paste your restricted Maps key into AI Studio Secrets → VITE_GOOGLE_MAPS_API_KEY, wait ~2 minutes for Cloud propagation, then click Retry Google Maps.',
+      },
+    ],
+  },
+  {
     id: 'billing-not-enabled',
     codeLabel: 'BillingNotEnabledMapError',
     aliases: [
@@ -137,7 +198,7 @@ const BILLING_GUIDES: BillingErrorGuide[] = [
     summary:
       'The Google Cloud project owning your Maps API key does not have an active billing account linked yet.',
     cause:
-      'Google Maps Platform requires a linked Cloud Billing account on the project (even when usage falls within monthly free credit tiers) before Maps JS, Places, Elevation, and Street View tiles will render.',
+      'Google Maps Platform requires a linked Cloud Billing account on the project (even when usage falls within monthly free credit tiers) before Maps JS, Places, and Elevation services will respond.',
     primaryAction: {
       label: 'Enable Project Billing',
       url: 'https://console.cloud.google.com/project/_/billing/enable',
@@ -155,7 +216,7 @@ const BILLING_GUIDES: BillingErrorGuide[] = [
         id: 'bme-2',
         title: 'Verify required Google Maps Platform APIs are enabled',
         detail:
-          'Ensure Maps JavaScript API, Places API (New), Elevation API, and Street View are active in your project APIs & Services dashboard.',
+          'Ensure Maps JavaScript API (plus optional Places API (New) and Elevation API) are active in your project APIs & Services dashboard.',
         linkLabel: 'Google Cloud Credentials',
         linkUrl:
           'https://console.cloud.google.com/google/maps-apis/credentials?utm_campaign=gmp_mcp_codeassist_v1_aistudio',
@@ -177,11 +238,11 @@ const BILLING_GUIDES: BillingErrorGuide[] = [
       'API_NOT_ACTIVATED',
     ],
     category: 'API Restrictions & Quota',
-    title: 'Required Maps API Not Enabled or Blocked by Key Scope',
+    title: 'Maps API Not Enabled or Blocked by Key Scope',
     summary:
-      'One or more required Google Maps APIs are either disabled on your Cloud project or excluded from your API key restrictions.',
+      'A requested Google Maps API is either disabled on your Cloud project or omitted from your API key restrictions.',
     cause:
-      'The API key is restricted to a subset of APIs that omits Maps JavaScript API, Places API (New), Elevation API, or Street View.',
+      'The API key restricts target APIs without including Maps JavaScript API, Places API (New), or Elevation API. You can run Maps JavaScript API alone for manual gate building, or enable all three for search and elevation.',
     primaryAction: {
       label: 'Open API Credentials',
       url: 'https://console.cloud.google.com/google/maps-apis/credentials?utm_campaign=gmp_mcp_codeassist_v1_aistudio',
@@ -189,18 +250,18 @@ const BILLING_GUIDES: BillingErrorGuide[] = [
     steps: [
       {
         id: 'api-1',
-        title: 'Enable all 4 circuit-builder APIs on the project',
+        title: 'Enable Maps JavaScript API (and optional Places / Elevation)',
         detail:
-          'In Google Cloud Console under Google Maps Platform → APIs, enable Maps JavaScript API, Places API (New), and Elevation API.',
+          'In Google Cloud Console under Google Maps Platform → APIs, enable Maps JavaScript API, and optionally Places API (New) and Elevation API.',
         linkLabel: 'Google Maps Get Started',
         linkUrl:
           'https://developers.google.com/maps/gmp-get-started?utm_campaign=gmp_mcp_codeassist_v1_aistudio',
       },
       {
         id: 'api-2',
-        title: 'Update API Restrictions on your key',
+        title: 'Match API Restrictions on your key to your chosen scope',
         detail:
-          'Edit your key under Credentials → API restrictions and ensure every enabled Maps service used by Stratum FPV is included in the allowed API list.',
+          'Edit your key under Credentials → API restrictions. Include Maps JavaScript API at minimum; add Places API (New) and Elevation API if you want place search and terrain elevation profiles.',
         linkLabel: 'API Key Restrictions Guide',
         linkUrl:
           'https://docs.cloud.google.com/api-keys/docs/add-restrictions-api-keys?utm_campaign=gmp_mcp_codeassist_v1_aistudio',
@@ -283,6 +344,37 @@ const BILLING_GUIDES: BillingErrorGuide[] = [
       },
     ],
   },
+  {
+    id: 'offline-network',
+    codeLabel: 'OfflineFallback / LoadError',
+    aliases: ['OFFLINEFALLBACK', 'OFFLINE', 'LOADERROR', 'NETWORK', 'DISCONNECTED'],
+    category: 'API Restrictions & Quota',
+    title: 'Offline Mode or Google Maps Connection Interrupted',
+    summary:
+      'Your browser is offline or the Google Maps script could not reach Google servers, so Stratum FPV switched to local fallback mode.',
+    cause:
+      'Wi-Fi/cellular disconnection, firewall or script-blocker interference blocking maps.googleapis.com, or transient network drop.',
+    steps: [
+      {
+        id: 'off-1',
+        title: 'Fly Championship Arenas or saved local circuits offline',
+        detail:
+          'All built-in Championship Arenas and previously saved custom circuits stay cached locally and launch immediately without internet access.',
+      },
+      {
+        id: 'off-2',
+        title: 'Check browser connectivity and script blockers',
+        detail:
+          'Ensure your device is online and allow maps.googleapis.com if an ad-blocker or corporate firewall is blocking third-party map scripts.',
+      },
+      {
+        id: 'off-3',
+        title: 'Reconnect and click Retry Google Maps',
+        detail:
+          'Once your connection returns, Stratum FPV automatically clears transient network fallback errors, or you can click Retry Google Maps below.',
+      },
+    ],
+  },
 ];
 
 function matchGuideForQuery(rawQuery: string): BillingErrorGuide | null {
@@ -325,6 +417,63 @@ export const BillingSupportModal: React.FC<BillingSupportModalProps> = ({
   );
   const [codeQuery, setCodeQuery] = useState<string>(initialCode ?? '');
   const [completedStepIds, setCompletedStepIds] = useState<Record<string, boolean>>({});
+  const [copiedReferrerId, setCopiedReferrerId] = useState<string | null>(null);
+
+  const referrerPatterns = useMemo(() => {
+    const activeOrigin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? `${window.location.origin}/*`
+        : null;
+    const candidates: Array<{ id: string; label: string; pattern: string }> = [
+      ...(activeOrigin
+        ? [{ id: 'active-origin', label: 'Current App Origin', pattern: activeOrigin }]
+        : []),
+      {
+        id: 'dev-preview',
+        label: 'AI Studio Dev Preview',
+        pattern: 'https://ais-dev-66c2mdwbtqg4nlwlno65dp-911966608413.us-east1.run.app/*',
+      },
+      {
+        id: 'shared-preview',
+        label: 'AI Studio Shared App',
+        pattern: 'https://ais-pre-66c2mdwbtqg4nlwlno65dp-911966608413.us-east1.run.app/*',
+      },
+      {
+        id: 'localhost',
+        label: 'Local Development',
+        pattern: 'http://localhost:3000/*',
+      },
+    ];
+    const seen = new Set<string>();
+    return candidates.filter((item) => {
+      if (seen.has(item.pattern)) return false;
+      seen.add(item.pattern);
+      return true;
+    });
+  }, []);
+
+  const handleCopyReferrer = async (id: string, pattern: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(pattern);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = pattern;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopiedReferrerId(id);
+      window.setTimeout(() => {
+        setCopiedReferrerId((prev) => (prev === id ? null : prev));
+      }, 2000);
+    } catch {
+      // Clipboard blocked by browser policy; text remains selectable
+    }
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -348,6 +497,11 @@ export const BillingSupportModal: React.FC<BillingSupportModalProps> = ({
       BILLING_GUIDES.find((g) => g.id === selectedGuideId) ?? BILLING_GUIDES[0]
     );
   }, [matchedFromSearch, selectedGuideId]);
+
+  const showRestrictionToolbox =
+    activeGuide.id === 'maps-only-restrictions' ||
+    activeGuide.id === 'referer-or-key' ||
+    activeGuide.id === 'api-not-activated';
 
   const hasUnrecognizedQuery =
     codeQuery.trim().length >= 3 && matchedFromSearch === null;
@@ -386,10 +540,10 @@ export const BillingSupportModal: React.FC<BillingSupportModalProps> = ({
                 id="billing-support-title"
                 className="text-base sm:text-lg font-display font-bold text-white truncate"
               >
-                Google Cloud Billing & Error Resolution Guide
+                Google Cloud Billing &amp; Key Restriction Guide
               </h2>
               <p className="text-xs text-zinc-400 truncate">
-                Identify Cloud billing or Maps error codes and follow the step-by-step fix checklist.
+                Resolve Cloud billing codes or restrict an existing API key strictly to Google Maps.
               </p>
             </div>
           </div>
@@ -617,6 +771,94 @@ export const BillingSupportModal: React.FC<BillingSupportModalProps> = ({
                 })}
               </ol>
             </div>
+
+            {showRestrictionToolbox && (
+              <div className="pt-5 border-t border-zinc-800 space-y-4">
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs sm:text-sm font-display font-bold text-white">
+                    <Globe className="w-4 h-4 text-cyan-400 shrink-0" />
+                    <span>Website (HTTP Referrer) Allowlist</span>
+                  </div>
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    Under <span className="text-zinc-200">Application restrictions → Websites</span>, add these exact patterns so your key only works in Stratum FPV:
+                  </p>
+                  <div className="divide-y divide-zinc-800/80 border border-zinc-800 rounded-lg bg-zinc-950">
+                    {referrerPatterns.map((item) => {
+                      const isCopied = copiedReferrerId === item.id;
+                      return (
+                        <div
+                          key={item.id}
+                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2.5"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="text-[11px] font-medium text-zinc-400">
+                              {item.label}
+                            </div>
+                            <div className="text-xs font-mono-tabular text-zinc-100 break-all select-all">
+                              {item.pattern}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyReferrer(item.id, item.pattern)
+                            }
+                            className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-md border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                              isCopied
+                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-700 text-zinc-200'
+                            }`}
+                          >
+                            {isCopied ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center gap-2 text-xs sm:text-sm font-display font-bold text-white">
+                    <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>API Restrictions Allowlist (Google Maps Only)</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div className="p-3 rounded-lg bg-zinc-950 border border-zinc-800 space-y-1">
+                      <div className="font-semibold text-amber-300">
+                        Recommended Full Builder Scope
+                      </div>
+                      <p className="text-zinc-400 leading-relaxed">
+                        Allow <span className="text-zinc-200">Maps JavaScript API</span>,{' '}
+                        <span className="text-zinc-200">Places API (New)</span>, and{' '}
+                        <span className="text-zinc-200">Elevation API</span>.
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-lg bg-zinc-950 border border-zinc-800 space-y-1">
+                      <div className="font-semibold text-cyan-300">
+                        Minimal Map-Only Scope
+                      </div>
+                      <p className="text-zinc-400 leading-relaxed">
+                        Allow <span className="text-zinc-200">Maps JavaScript API</span> only. Satellite map, gate clicks, Auto-Loop, and 3D racing stay active; search and elevation fall back cleanly.
+                      </p>
+                    </div>
+                  </div>
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    <span className="text-zinc-200 font-semibold">Secret isolation: </span>
+                    Leave <span className="text-zinc-200">Generative Language API</span> (Gemini) unchecked on this key and store it only in AI Studio <span className="font-mono-tabular text-zinc-200">Secrets → VITE_GOOGLE_MAPS_API_KEY</span>.
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Direct Console & Support Shortcuts */}

@@ -151,6 +151,7 @@ export interface FpvViewportProps {
   onQuickSwitchMode: () => void;
   onQuickToggleHud?: () => void;
   onGamepadStatus?: (status: { connected: boolean; id: string }) => void;
+  onImpact?: (severity: number) => void;
 }
 
 // Pre-allocated scratch objects for zero GC inside requestAnimationFrame
@@ -160,6 +161,8 @@ const _lookTarget = new THREE.Vector3();
 const _forward = new THREE.Vector3();
 const _chaseLift = new THREE.Vector3(0, 0.58, 0);
 const _tiltQuat = new THREE.Quaternion();
+const _shakeEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _shakeQuat = new THREE.Quaternion();
 const _axisX = new THREE.Vector3(1, 0, 0);
 const _gateVec = new THREE.Vector3();
 const _prevGateVec = new THREE.Vector3();
@@ -215,9 +218,33 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
   onQuickSwitchMode,
   onQuickToggleHud,
   onGamepadStatus,
+  onImpact,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const viewportImpactRef = useRef<{
+    active: boolean;
+    severity: number;
+    startedAtMs: number;
+    durationMs: number;
+  }>({
+    active: false,
+    severity: 0,
+    startedAtMs: 0,
+    durationMs: 0,
+  });
+  const reducedMotionRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    reducedMotionRef.current = mq.matches;
+    const handlePrefChange = (ev: MediaQueryListEvent) => {
+      reducedMotionRef.current = ev.matches;
+    };
+    mq.addEventListener('change', handlePrefChange);
+    return () => mq.removeEventListener('change', handlePrefChange);
+  }, []);
 
   const propsRef = useRef({
     screenMode,
@@ -248,6 +275,7 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
     onQuickSwitchMode,
     onQuickToggleHud,
     onGamepadStatus,
+    onImpact,
   });
   propsRef.current = {
     screenMode,
@@ -278,6 +306,7 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
     onQuickSwitchMode,
     onQuickToggleHud,
     onGamepadStatus,
+    onImpact,
   };
 
   const sceneRefs = useRef<{
@@ -743,6 +772,11 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
         refsObj.lastGhostSampleMs = -100;
         refsObj.recordedGhostFrames = [];
         refsObj.aeroTrails.reset(refsObj.physics.position);
+        viewportImpactRef.current.active = false;
+        viewportImpactRef.current.severity = 0;
+        if (mountRef.current) {
+          mountRef.current.style.filter = '';
+        }
       },
     };
     sceneRefs.current = refsObj;
@@ -963,6 +997,26 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
       onImpact: (severity, impactPos) => {
         fpvAudio.playImpact(severity);
         spawnParticleBurst(impactPos, 18, 10 + severity * 12);
+        const clampedSev = THREE.MathUtils.clamp(severity, 0.08, 1);
+        const durationMs = 320 + clampedSev * 520;
+        const nowMs = performance.now();
+        const cur = viewportImpactRef.current;
+        if (cur.active) {
+          const elapsed = nowMs - cur.startedAtMs;
+          const remFrac = Math.max(0, 1 - elapsed / Math.max(1, cur.durationMs));
+          const remEff = cur.severity * Math.pow(remFrac, 2.1);
+          cur.severity = Math.max(clampedSev, remEff);
+          cur.startedAtMs = nowMs;
+          cur.durationMs = Math.max(durationMs, cur.durationMs - elapsed);
+        } else {
+          cur.active = true;
+          cur.severity = clampedSev;
+          cur.startedAtMs = nowMs;
+          cur.durationMs = durationMs;
+        }
+        if (propsRef.current.screenMode === 'playing') {
+          propsRef.current.onImpact?.(clampedSev);
+        }
       },
       onRaceFinished: () => {
         if (!finishedSent) {
@@ -1305,8 +1359,53 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
           refsObj.contactShadow.visible = agl < 5.5;
 
           const speed = phys.velocity.length();
-          const shakeX = phys.shakeIntensity > 0 ? (Math.random() - 0.5) * 0.14 * phys.shakeIntensity : 0;
-          const shakeY = phys.shakeIntensity > 0 ? (Math.random() - 0.5) * 0.14 * phys.shakeIntensity : 0;
+          let impactDecay = 0;
+          let impactSev = 0;
+          if (mode === 'playing' && viewportImpactRef.current.active) {
+            const elapsedImp = performance.now() - viewportImpactRef.current.startedAtMs;
+            if (elapsedImp >= viewportImpactRef.current.durationMs) {
+              viewportImpactRef.current.active = false;
+              viewportImpactRef.current.severity = 0;
+              if (container.style.filter) {
+                container.style.filter = '';
+              }
+            } else {
+              const progress = Math.max(
+                0,
+                Math.min(1, elapsedImp / viewportImpactRef.current.durationMs)
+              );
+              impactDecay = Math.pow(1 - progress, 2.1);
+              impactSev = viewportImpactRef.current.severity;
+              const sat = Math.max(
+                0.18,
+                1 - Math.min(0.82, impactSev * 0.78) * impactDecay
+              );
+              container.style.filter = `saturate(${sat.toFixed(3)})`;
+            }
+          } else if (container.style.filter) {
+            if (mode !== 'playing') {
+              viewportImpactRef.current.active = false;
+              viewportImpactRef.current.severity = 0;
+            }
+            container.style.filter = '';
+          }
+
+          const shakeScalar = reducedMotionRef.current
+            ? 0
+            : Math.max(phys.shakeIntensity, impactSev * impactDecay);
+          const nowShakeMs = performance.now();
+          const shakeX =
+            shakeScalar > 0
+              ? (Math.sin(nowShakeMs * 0.085) + 0.45 * Math.cos(nowShakeMs * 0.14)) *
+                0.085 *
+                shakeScalar
+              : 0;
+          const shakeY =
+            shakeScalar > 0
+              ? (Math.cos(nowShakeMs * 0.095) + 0.45 * Math.sin(nowShakeMs * 0.16)) *
+                0.085 *
+                shakeScalar
+              : 0;
 
           const spectatePose =
             isSpectatingLeader && mpConfig?.spectateTargetId
@@ -1354,6 +1453,17 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
               THREE.MathUtils.degToRad(cust.cameraTiltDeg)
             );
             camera.quaternion.copy(phys.quaternion).multiply(_tiltQuat);
+            if (shakeScalar > 0.005) {
+              const rotMag = 0.032 * shakeScalar;
+              _shakeEuler.set(
+                Math.sin(nowShakeMs * 0.11) * rotMag,
+                Math.cos(nowShakeMs * 0.09) * rotMag * 0.75,
+                Math.sin(nowShakeMs * 0.13) * rotMag * 1.25,
+                'YXZ'
+              );
+              _shakeQuat.setFromEuler(_shakeEuler);
+              camera.quaternion.multiply(_shakeQuat);
+            }
 
             const targetFov = 92 + Math.min(22, speed * 0.45);
             if (Math.abs(camera.fov - targetFov) > 0.1) {
@@ -1390,7 +1500,16 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
             camera.position.y += shakeY;
 
             _lookTarget.copy(phys.position).addScaledVector(_forward, 4.0);
+            if (shakeScalar > 0.005) {
+              _lookTarget.x += shakeX * 1.4;
+              _lookTarget.y += shakeY * 1.2;
+            }
             camera.lookAt(_lookTarget);
+            if (shakeScalar > 0.005) {
+              _shakeEuler.set(0, 0, Math.sin(nowShakeMs * 0.13) * 0.025 * shakeScalar, 'YXZ');
+              _shakeQuat.setFromEuler(_shakeEuler);
+              camera.quaternion.multiply(_shakeQuat);
+            }
 
             const targetFov = 78 + Math.min(18, speed * 0.35);
             if (Math.abs(camera.fov - targetFov) > 0.1) {
@@ -1644,6 +1763,9 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
       envTex.dispose();
       composer?.dispose();
       renderer.dispose();
+      if (container.style.filter) {
+        container.style.filter = '';
+      }
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }

@@ -4,6 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { WebSocket } from 'ws';
 
 function runStep(label: string, cmd: string, args: string[]): void {
@@ -105,11 +106,19 @@ async function verifyProductionBundleAndServer(): Promise<void> {
       /immutable/i,
       'Hashed /assets/* must use immutable caching'
     );
+    const mainJsCode = await assetRes.text();
+    assert.ok(!mainJsCode.includes('jsxDEV'), 'Production bundle must not contain jsxDEV');
+    assert.ok(mainJsCode.includes('/sw.js'), 'Production bundle must reference /sw.js registration');
 
     // 2. PWA Manifest, Service Worker & Icons
     const manifestRes = await fetch(`${baseUrl}/manifest.webmanifest`);
     assert.equal(manifestRes.status, 200, 'manifest.webmanifest missing');
     assert.match(manifestRes.headers.get('cache-control') || '', /no-cache/i);
+    assert.match(
+      manifestRes.headers.get('content-type') || '',
+      /manifest\+json|application\/json/i,
+      'manifest.webmanifest must return manifest JSON content-type'
+    );
     const manifest = (await manifestRes.json()) as {
       id?: string;
       short_name?: string;
@@ -130,11 +139,40 @@ async function verifyProductionBundleAndServer(): Promise<void> {
 
     const swRes = await fetch(`${baseUrl}/sw.js`);
     assert.equal(swRes.status, 200, 'Expected 200 for /sw.js');
+    assert.match(swRes.headers.get('cache-control') || '', /no-cache/i);
+    assert.match(
+      swRes.headers.get('content-type') || '',
+      /javascript/i,
+      '/sw.js must be served with a JavaScript content-type'
+    );
     const swCode = await swRes.text();
+    new vm.Script(swCode, { filename: 'sw.js' });
     assert.ok(swCode.includes('stratum-tracks-v1'), 'Compiled SW missing stratum-tracks-v1 cache');
     assert.ok(swCode.includes('stratum-map-tiles-v1'), 'Compiled SW missing stratum-map-tiles-v1 cache');
     assert.ok(swCode.includes('SKIP_WAITING'), 'Compiled SW missing SKIP_WAITING handler');
     assert.ok(swCode.includes('index.html'), 'Compiled SW missing precached index.html revision');
+    const manifestMatch = swCode.match(/\[\s*\{[^;]*?revision[^;]*?\}\s*\]/);
+    assert.ok(manifestMatch, 'Compiled SW missing injected precache manifest');
+    const precacheEntries = JSON.parse(
+      manifestMatch[0].replace(/([{,])(\w+):/g, '$1"$2":').replace(/`([^`]*)`/g, '"$1"')
+    ) as Array<{ url: string }>;
+    const uniqueUrls = new Set(precacheEntries.map((e) => e.url));
+    assert.equal(
+      uniqueUrls.size,
+      precacheEntries.length,
+      `Compiled SW contains duplicate precache URLs (${precacheEntries.length} total vs ${uniqueUrls.size} unique)`
+    );
+    for (const requiredUrl of [
+      'index.html',
+      'manifest.webmanifest',
+      'apple-touch-icon.png',
+      'pwa-192x192.png',
+      'pwa-512x512.png',
+      'pwa-maskable-512x512.png',
+      'icon.svg',
+    ]) {
+      assert.ok(uniqueUrls.has(requiredUrl), `SW precache manifest missing ${requiredUrl}`);
+    }
 
     for (const assetPath of [
       '/apple-touch-icon.png',
