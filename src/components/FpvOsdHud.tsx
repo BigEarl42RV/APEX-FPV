@@ -691,6 +691,35 @@ export const FpvOsdHud: React.FC<FpvOsdHudProps> = ({
             </div>
           </div>
         )}
+        {/* Freestyle Trick Callout & Combo Bar */}
+        {!isPure && (telemetry.trickCombo ?? 0) > 0 && telemetry.activeTrickName && (
+          <div className="absolute mt-44 flex flex-col items-center gap-1">
+            <div className="px-3 py-1 rounded bg-zinc-950/85 border border-amber-400/60 text-xs font-display font-bold tracking-wider text-amber-300 [text-shadow:0_1px_3px_rgba(0,0,0,0.95)] flex items-center gap-2">
+              <span>{telemetry.activeTrickName}</span>
+              {(telemetry.activeTrickPoints ?? 0) > 0 && (
+                <span className="font-mono-tabular text-emerald-300">
+                  +{telemetry.activeTrickPoints}
+                </span>
+              )}
+              {(telemetry.trickCombo ?? 0) > 1 && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-400/20 text-[10px] font-mono-tabular text-amber-200">
+                  x{telemetry.trickCombo}
+                </span>
+              )}
+            </div>
+            <div className="w-36 h-1 bg-zinc-900/80 border border-zinc-700/70 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-amber-400 transition-[width] duration-75"
+                style={{ width: `${Math.max(0, Math.min(100, telemetry.trickTimerPct ?? 0))}%` }}
+              />
+            </div>
+            {(telemetry.trickScore ?? 0) > 0 && (
+              <div className="text-[10px] font-mono-tabular text-zinc-300 [text-shadow:0_1px_3px_rgba(0,0,0,0.95)]">
+                TRICK SCORE {telemetry.trickScore?.toLocaleString()}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div aria-hidden="true" />

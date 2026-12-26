@@ -550,6 +550,12 @@ export interface TelemetrySnapshot {
   countdownSec: number;
   pidLatencyMs: number;
   pidJitterMs: number;
+  trickScore?: number;
+  trickCombo?: number;
+  trickTimerPct?: number;
+  activeTrickName?: string | null;
+  activeTrickPoints?: number;
+  activeTrickSeq?: number;
 }
 
 export interface ImpactEvent {

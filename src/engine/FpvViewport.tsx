@@ -43,6 +43,7 @@ import {
 } from './perfProfiler';
 import { runPhysicsStressBenchmark } from './physicsBenchmark';
 import { fpvAudio } from './audio';
+import { FreestyleTrickDetector } from './tricks';
 import { sampleTrackTerrainHeight } from '../data/tracks';
 import { createGamepadPollOut, pollGamepadInto } from './gamepad';
 import { sampleGhostPoseAtTimeInto } from '../data/progression';
@@ -334,6 +335,7 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
     elapsedRaceMs: number;
     lastGhostSampleMs: number;
     recordedGhostFrames: GhostKeyframe[];
+    trickDetector: FreestyleTrickDetector;
     resetCurrentRace: () => void;
   } | null>(null);
 
@@ -728,8 +730,10 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
       elapsedRaceMs: 0,
       lastGhostSampleMs: -100,
       recordedGhostFrames: [] as GhostKeyframe[],
+      trickDetector: new FreestyleTrickDetector(),
       resetCurrentRace: () => {
         flushUnflushedFlight();
+        refsObj.trickDetector.reset();
         const mp = propsRef.current.multiplayer;
         const freshPhys = createInitialPhysicsState(
           propsRef.current.track,
@@ -973,6 +977,7 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
     const physicsCallbacks: StepPhysicsCallbacks = {
       onGatePassed: (gateId, isLapComplete) => {
         fpvAudio.playGatePass(isLapComplete);
+        refsObj.trickDetector.registerGateShot(refsObj.physics.velocity.length() * 3.6);
         const curTrack = propsRef.current.track;
         const passedGate = curTrack.gates.find((g) => g.id === gateId);
         if (passedGate) {
@@ -1217,6 +1222,23 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
             refsObj.elapsedRaceMs,
             physicsCallbacks,
             fwDamping
+          );
+
+          const trickGroundY = sampleTrackTerrainHeight(
+            phys.position.x,
+            phys.position.z,
+            effectiveTrackForPhysics
+          );
+          const trickAgl = Math.max(0, phys.position.y - trickGroundY);
+          refsObj.trickDetector.step(
+            dt,
+            phys.position,
+            phys.velocity,
+            phys.quaternion,
+            phys.angularVelocity,
+            trickAgl,
+            Infinity,
+            phys.crashCooldown > 0
           );
 
           if (!finishedSent) {
@@ -1697,6 +1719,12 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
           crashed: phys.crashCooldown > 0,
           countdownSec: Math.ceil(refsObj.countdownTimer),
           ...perfProfiler.getLivePidSnapshot(),
+          trickScore: refsObj.trickDetector.score,
+          trickCombo: refsObj.trickDetector.combo,
+          trickTimerPct: refsObj.trickDetector.getTimerPct(),
+          activeTrickName: refsObj.trickDetector.activeTrick?.name ?? null,
+          activeTrickPoints: refsObj.trickDetector.activeTrick?.points ?? 0,
+          activeTrickSeq: refsObj.trickDetector.trickSeq,
         });
       }
 
