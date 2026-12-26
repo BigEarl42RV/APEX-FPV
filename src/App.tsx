@@ -51,6 +51,7 @@ import { TouchController } from './components/TouchController';
 import { FpvOsdHud } from './components/FpvOsdHud';
 import { GarageModal, type GarageTab } from './components/GarageModal';
 import { PauseModal, ResultsModal } from './components/PauseResultsModal';
+import { ReplayDock, type ReplayCameraMode } from './components/ReplayDock';
 import { WorldMapModal } from './components/WorldMapModal';
 import { GamepadConfigModal } from './components/GamepadConfigModal';
 import { LeagueSeasonModal } from './components/LeagueSeasonModal';
@@ -240,6 +241,39 @@ export default function App() {
   const [impactEvent, setImpactEvent] = useState<ImpactEvent | null>(null);
   const impactSeqRef = useRef(0);
   const [raceResults, setRaceResults] = useState<RaceResultSummary | null>(null);
+  const [lastRaceReplayFrames, setLastRaceReplayFrames] = useState<GhostKeyframe[]>([]);
+  const [replayOpen, setReplayOpen] = useState(false);
+  const [replayPlaying, setReplayPlaying] = useState(true);
+  const [replayTimeMs, setReplayTimeMs] = useState(0);
+  const [replaySpeed, setReplaySpeed] = useState(1);
+  const [replayCamera, setReplayCamera] = useState<ReplayCameraMode>('chase');
+
+  const replayDurationMs =
+    lastRaceReplayFrames.length > 0
+      ? Math.max(1000, lastRaceReplayFrames[lastRaceReplayFrames.length - 1][0])
+      : 0;
+
+  useEffect(() => {
+    if (!replayOpen || !replayPlaying || replayDurationMs <= 0) return;
+    let rafId = 0;
+    let lastTs = performance.now();
+    const tick = (ts: number) => {
+      const dtMs = Math.min(80, Math.max(0, ts - lastTs));
+      lastTs = ts;
+      setReplayTimeMs((prev) => {
+        const next = prev + dtMs * replaySpeed;
+        if (next >= replayDurationMs) {
+          setReplayPlaying(false);
+          return replayDurationMs;
+        }
+        return next;
+      });
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [replayOpen, replayPlaying, replaySpeed, replayDurationMs]);
+
   const [muted, setMuted] = useState(false);
   const [gamepadStatus, setGamepadStatus] = useState<{ connected: boolean; id: string }>({
     connected: false,
@@ -1078,6 +1112,10 @@ export default function App() {
         return;
       }
       const roundedTotalMs = Math.round(summary.totalTimeMs);
+      setLastRaceReplayFrames(summary.recordedGhostFrames);
+      setReplayOpen(false);
+      setReplayTimeMs(0);
+      setReplayPlaying(true);
       const parMs = activeTrack.parTimeSec * 1000;
       const isQualifier = activeLeagueSession?.stage === 'qualifier';
 
@@ -1823,6 +1861,15 @@ export default function App() {
         showPidLatencyHud={showPidLatencyHud}
         propwashDamping={activeFirmwareSpec.propwashDamping}
         activeGhost={activeGhost}
+        replay={
+          replayOpen && lastRaceReplayFrames.length > 0
+            ? {
+                frames: lastRaceReplayFrames,
+                timeMs: replayTimeMs,
+                camera: replayCamera,
+              }
+            : null
+        }
         multiplayer={mpViewportConfig}
         touchSticksRef={touchSticksRef}
         raceRunId={raceRunId}
@@ -2029,14 +2076,23 @@ export default function App() {
         />
       )}
 
-      {/* Screen 6: Race Results Modal */}
-      {screenMode === 'results' && raceResults && (
+      {/* Screen 6: Race Results Modal / 3D Replay Theater */}
+      {screenMode === 'results' && raceResults && !replayOpen && (
         <ResultsModal
           results={raceResults}
           pilotCallsign={pilotProfile.callsign}
           equippedBadgeId={pilotProfile.equippedBadgeId}
           leaderboard={leaderboardsByTrack[raceResults.trackId] ?? []}
           onRetry={retryActiveRace}
+          onWatchReplay={
+            lastRaceReplayFrames.length > 5
+              ? () => {
+                  setReplayTimeMs(0);
+                  setReplayPlaying(true);
+                  setReplayOpen(true);
+                }
+              : undefined
+          }
           onLaunchQualifiedFinal={handleLaunchQualifiedFinal}
           onEquipBadge={handleEquipBadge}
           onOpenCareer={() => setIsCareerModalOpen(true)}
@@ -2056,6 +2112,43 @@ export default function App() {
           onExitTitle={() => {
             setActiveLeagueSession(null);
             setScreenMode('title');
+          }}
+        />
+      )}
+
+      {screenMode === 'results' && raceResults && replayOpen && (
+        <ReplayDock
+          replay={{
+            trackName: raceResults.trackName,
+            events: [
+              {
+                t: replayDurationMs,
+                kind: 'finish',
+                label: 'Finish',
+              },
+            ],
+          }}
+          state={{
+            playing: replayPlaying,
+            currentMs: replayTimeMs,
+            durationMs: replayDurationMs,
+            speed: replaySpeed,
+            camera: replayCamera,
+          }}
+          onTogglePlay={() =>
+            setReplayPlaying((prev) => {
+              if (!prev && replayTimeMs >= replayDurationMs) {
+                setReplayTimeMs(0);
+              }
+              return !prev;
+            })
+          }
+          onSeek={(ms) => setReplayTimeMs(Math.max(0, Math.min(replayDurationMs, ms)))}
+          onSpeed={setReplaySpeed}
+          onCamera={setReplayCamera}
+          onExit={() => {
+            setReplayPlaying(false);
+            setReplayOpen(false);
           }}
         />
       )}

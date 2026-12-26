@@ -123,6 +123,11 @@ export interface FpvViewportProps {
   showPidLatencyHud?: boolean;
   propwashDamping: number;
   activeGhost: GhostRecording | null;
+  replay?: {
+    frames: GhostKeyframe[];
+    timeMs: number;
+    camera: 'fpv' | 'chase' | 'trackside' | 'orbit';
+  } | null;
   multiplayer?: MultiplayerViewportConfig | null;
   touchSticksRef: React.MutableRefObject<StickInputs>;
   raceRunId: number;
@@ -207,6 +212,7 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
   showPidLatencyHud = true,
   propwashDamping,
   activeGhost = null,
+  replay = null,
   multiplayer = null,
   touchSticksRef,
   raceRunId,
@@ -266,6 +272,7 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
     racingLineEnabled,
     propwashDamping,
     activeGhost,
+    replay,
     multiplayer,
     onTelemetry,
     onGatePassed,
@@ -297,6 +304,7 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
     racingLineEnabled,
     propwashDamping,
     activeGhost,
+    replay,
     multiplayer,
     onTelemetry,
     onGatePassed,
@@ -1434,7 +1442,78 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
               ? mpConfig.remotePoses.get(mpConfig.spectateTargetId) ?? null
               : null;
 
-          if (spectatePose) {
+          const replayCfg = propsRef.current.replay;
+          const hasReplayPose =
+            Boolean(replayCfg && replayCfg.frames.length > 0) &&
+            sampleGhostPoseAtTimeInto(
+              replayCfg!.frames,
+              replayCfg!.timeMs,
+              _ghostPos,
+              _ghostQuat
+            );
+
+          if (hasReplayPose && replayCfg) {
+            dh.root.position.copy(_ghostPos);
+            dh.root.quaternion.copy(_ghostQuat);
+            aeroTrails.group.visible = false;
+
+            if (replayCfg.camera === 'fpv') {
+              dh.root.visible = false;
+              _camOffset.set(0, 0.06, -0.09).applyQuaternion(_ghostQuat);
+              camera.position.copy(_ghostPos).add(_camOffset);
+              _tiltQuat.setFromAxisAngle(
+                _axisX,
+                THREE.MathUtils.degToRad(cust.cameraTiltDeg)
+              );
+              camera.quaternion.copy(_ghostQuat).multiply(_tiltQuat);
+            } else if (replayCfg.camera === 'orbit') {
+              dh.root.visible = true;
+              const ang = replayCfg.timeMs * 0.0007;
+              _camTargetPos.set(
+                _ghostPos.x + Math.cos(ang) * 4.5,
+                _ghostPos.y + 1.8,
+                _ghostPos.z + Math.sin(ang) * 4.5
+              );
+              const camGround = sampleTrackTerrainHeight(
+                _camTargetPos.x,
+                _camTargetPos.z,
+                activeTrack
+              );
+              if (_camTargetPos.y < camGround + 0.8) {
+                _camTargetPos.y = camGround + 0.8;
+              }
+              camera.position.lerp(_camTargetPos, 1 - Math.exp(-8 * dt));
+              camera.lookAt(_ghostPos);
+            } else if (replayCfg.camera === 'trackside') {
+              dh.root.visible = true;
+              const g0 = activeTrack.gates[0];
+              const tx = g0 ? g0.position[0] + 10 : 12;
+              const tz = g0 ? g0.position[2] + 10 : 12;
+              const ty = sampleTrackTerrainHeight(tx, tz, activeTrack) + 4.5;
+              _camTargetPos.set(tx, ty, tz);
+              camera.position.lerp(_camTargetPos, 1 - Math.exp(-6 * dt));
+              camera.lookAt(_ghostPos);
+            } else {
+              dh.root.visible = true;
+              _forward.set(0, 0, -1).applyQuaternion(_ghostQuat).normalize();
+              _camTargetPos
+                .copy(_ghostPos)
+                .addScaledVector(_forward, -2.4)
+                .add(_chaseLift);
+              const camGround = sampleTrackTerrainHeight(
+                _camTargetPos.x,
+                _camTargetPos.z,
+                activeTrack
+              );
+              if (_camTargetPos.y < camGround + 0.65) {
+                _camTargetPos.y = camGround + 0.65;
+              }
+              smoothedChasePos.lerp(_camTargetPos, 1 - Math.exp(-10 * dt));
+              camera.position.copy(smoothedChasePos);
+              _lookTarget.copy(_ghostPos).addScaledVector(_forward, 3.0);
+              camera.lookAt(_lookTarget);
+            }
+          } else if (spectatePose) {
             dh.root.visible = false;
             aeroTrails.group.visible = false;
             _ghostPos.set(spectatePose.x, spectatePose.y, spectatePose.z);

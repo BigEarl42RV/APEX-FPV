@@ -337,6 +337,7 @@ interface ResultsModalProps {
   equippedBadgeId?: CareerBadgeId | null;
   leaderboard: CircuitLeaderboardEntry[];
   onRetry: () => void;
+  onWatchReplay?: () => void;
   onLaunchQualifiedFinal?: (roundNumber: number) => void;
   onEquipBadge?: (badgeId: CareerBadgeId) => void;
   onOpenCareer?: () => void;
@@ -360,6 +361,7 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
   equippedBadgeId,
   leaderboard,
   onRetry,
+  onWatchReplay,
   onLaunchQualifiedFinal,
   onEquipBadge,
   onOpenCareer,
@@ -693,6 +695,17 @@ export const ResultsModal: React.FC<ResultsModalProps> = ({
             >
               <RotateCcw className="w-4 h-4" />
               <span>Race Again</span>
+            </button>
+          )}
+
+          {onWatchReplay && (
+            <button
+              type="button"
+              onClick={onWatchReplay}
+              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/50 text-cyan-200 font-display font-bold text-sm transition-colors cursor-pointer"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>Watch 3D Replay</span>
             </button>
           )}
 
