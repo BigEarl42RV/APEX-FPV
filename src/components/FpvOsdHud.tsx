@@ -11,6 +11,7 @@ import type {
 } from '../types/game';
 import type { RoomStateSnapshot } from '../types/multiplayer';
 import type { MultiplayerClientState } from '../engine/multiplayerClient';
+import { MiniMapRadar } from './MiniMapRadar';
 
 interface FpvOsdHudProps {
   telemetry: TelemetrySnapshot;
@@ -722,7 +723,22 @@ export const FpvOsdHud: React.FC<FpvOsdHudProps> = ({
         )}
       </div>
 
-      <div aria-hidden="true" />
+      {!isPure &&
+      track.gates.length >= 2 &&
+      typeof telemetry.droneX === 'number' &&
+      typeof telemetry.droneZ === 'number' ? (
+        <div className="p-2.5 sm:p-3 flex items-end justify-start">
+          <MiniMapRadar
+            track={track}
+            droneX={telemetry.droneX}
+            droneZ={telemetry.droneZ}
+            headingDeg={telemetry.headingDeg}
+            nextGateIndex={telemetry.currentGateIndex}
+          />
+        </div>
+      ) : (
+        <div aria-hidden="true" />
+      )}
     </div>
   );
 };

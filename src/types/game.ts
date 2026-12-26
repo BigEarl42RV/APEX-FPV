@@ -556,6 +556,8 @@ export interface TelemetrySnapshot {
   activeTrickName?: string | null;
   activeTrickPoints?: number;
   activeTrickSeq?: number;
+  droneX?: number;
+  droneZ?: number;
 }
 
 export interface ImpactEvent {

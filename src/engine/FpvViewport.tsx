@@ -1725,6 +1725,8 @@ export const FpvViewport: React.FC<FpvViewportProps> = ({
           activeTrickName: refsObj.trickDetector.activeTrick?.name ?? null,
           activeTrickPoints: refsObj.trickDetector.activeTrick?.points ?? 0,
           activeTrickSeq: refsObj.trickDetector.trickSeq,
+          droneX: Number(phys.position.x.toFixed(1)),
+          droneZ: Number(phys.position.z.toFixed(1)),
         });
       }
 
